@@ -1,0 +1,155 @@
+{
+  "contract_schema": "1.0",
+  "allowed_terminal_states": [
+    "SUCCESS",
+    "EMPTY_VALIDATED",
+    "BOUNDED_TIME",
+    "BOUNDED_COUNT",
+    "BOUNDED_BYTES",
+    "PARTIAL",
+    "DENIED",
+    "UNSUPPORTED",
+    "CHANGED_DURING_READ",
+    "INTERFERED",
+    "ERROR",
+    "ABORTED"
+  ],
+  "actions": [
+    {
+      "action_id": "precheck_identity",
+      "version": "1.0",
+      "phase": "PRECHECK",
+      "impact": "blocking",
+      "empty_policy": "forbidden",
+      "validator": "nonempty_stdout"
+    },
+    {
+      "action_id": "precheck_capabilities",
+      "version": "1.0",
+      "phase": "PRECHECK",
+      "impact": "core-gap",
+      "empty_policy": "forbidden",
+      "validator": "capability_matrix"
+    },
+    {
+      "action_id": "precheck_space",
+      "version": "1.0",
+      "phase": "PRECHECK",
+      "impact": "blocking",
+      "empty_policy": "forbidden",
+      "validator": "output_space_and_finalize_reserve"
+    },
+    {
+      "action_id": "core_proc_snapshot",
+      "version": "1.0",
+      "phase": "CORE_VOLATILE",
+      "impact": "blocking",
+      "empty_policy": "forbidden_when_proc_has_numeric_pid",
+      "validator": "process_snapshot_invariants"
+    },
+    {
+      "action_id": "core_network_proc",
+      "version": "1.0",
+      "phase": "CORE_VOLATILE",
+      "impact": "core-gap",
+      "empty_policy": "forbidden_when_proc_net_exists",
+      "validator": "network_raw_present"
+    },
+    {
+      "action_id": "network_host_commands",
+      "version": "1.0",
+      "phase": "CORE_VOLATILE",
+      "impact": "supplemental-gap",
+      "empty_policy": "allowed_only_when_all_host_network_tools_missing",
+      "validator": "host_network_tool_outputs"
+    },
+    {
+      "action_id": "priority_process_transactions",
+      "version": "1.0",
+      "phase": "PRIORITY_PRESERVATION",
+      "impact": "core-gap",
+      "empty_policy": "allowed_only_when_candidate_count_zero",
+      "validator": "transaction_identity_and_refs"
+    },
+    {
+      "action_id": "priority_sample_validation",
+      "version": "1.0",
+      "phase": "PRIORITY_PRESERVATION",
+      "impact": "sample-blocking",
+      "empty_policy": "allowed_only_when_tier_a_count_zero",
+      "validator": "sample_lifecycle_and_content"
+    },
+    {
+      "action_id": "kernel_baseline",
+      "version": "1.0",
+      "phase": "BASELINE_COVERAGE",
+      "impact": "core-gap",
+      "empty_policy": "forbidden",
+      "validator": "kernel_source_presence"
+    },
+    {
+      "action_id": "accounts_baseline",
+      "version": "1.0",
+      "phase": "BASELINE_COVERAGE",
+      "impact": "core-gap",
+      "empty_policy": "forbidden",
+      "validator": "account_source_presence"
+    },
+    {
+      "action_id": "persistence_baseline",
+      "version": "1.0",
+      "phase": "BASELINE_COVERAGE",
+      "impact": "core-gap",
+      "empty_policy": "allowed_only_when_no_supported_source_exists",
+      "validator": "persistence_source_index"
+    },
+    {
+      "action_id": "logs_baseline",
+      "version": "1.0",
+      "phase": "BASELINE_COVERAGE",
+      "impact": "core-gap",
+      "empty_policy": "allowed_only_when_no_log_source_exists",
+      "validator": "log_source_index"
+    },
+    {
+      "action_id": "home_coverage",
+      "version": "1.0",
+      "phase": "BASELINE_COVERAGE",
+      "impact": "core-gap",
+      "empty_policy": "allowed_only_when_no_home_exists",
+      "validator": "coverage_by_root"
+    },
+    {
+      "action_id": "filesystem_roots",
+      "version": "1.0",
+      "phase": "BASELINE_COVERAGE",
+      "impact": "core-gap",
+      "empty_policy": "forbidden",
+      "validator": "coverage_by_root"
+    },
+    {
+      "action_id": "evidence_file_preservation",
+      "version": "1.0",
+      "phase": "PRIORITY_PRESERVATION",
+      "impact": "core-gap",
+      "empty_policy": "allowed_only_when_file_candidate_count_zero",
+      "validator": "file_candidate_requirements_and_content"
+    },
+    {
+      "action_id": "container_baseline",
+      "version": "1.0",
+      "phase": "BASELINE_COVERAGE",
+      "impact": "supplemental-gap",
+      "empty_policy": "allowed_only_when_no_runtime_or_container_config_exists",
+      "validator": "container_source_presence"
+    },
+    {
+      "action_id": "preseal_validation",
+      "version": "1.0",
+      "phase": "PRESEAL_VALIDATION",
+      "impact": "blocking",
+      "empty_policy": "forbidden",
+      "validator": "cross_artifact_invariants"
+    }
+  ]
+}

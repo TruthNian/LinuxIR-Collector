@@ -1,0 +1,31 @@
+{
+  "schema_id": "linux-ir-evidence",
+  "schema_version": "15.1",
+  "release_id": "linux-ir-v15.1.0-dev.2",
+  "object_id_algorithms": {
+    "collection_id": "collection-id-v1",
+    "process_id": "boot-id+pid+start-ticks-v1",
+    "content_id": "sha256-v1"
+  },
+  "control_encoding": "ASCII TSV with enumerated fields only; empty fields forbidden; NONE/UNKNOWN are explicit sentinels",
+  "arbitrary_path_encoding": "NUL stream plus lowercase path_hex",
+  "raw_encoding": "unchanged bytes",
+  "tables": {
+    "action_events": "1.0",
+    "action_runs": "1.0",
+    "process_observations": "1.0",
+    "main_executable_observations": "1.0",
+    "main_executable_evaluations": "1.0",
+    "mapping_observations": "1.0",
+    "sample_sources": "1.0",
+    "sample_lifecycle": "1.0",
+    "coverage_roots": "1.0",
+    "preservation_requirements": "1.0",
+    "preservation_results": "1.0",
+    "evidence_gaps": "1.0"
+  },
+  "analyzer_compatibility": {
+    "minimum": "15.0",
+    "maximum_major": 15
+  }
+}

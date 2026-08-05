@@ -1,0 +1,50 @@
+# Generated collector artifacts
+/dist/*.sh
+/dist/*.tar.gz
+/dist/*.zip
+/dist/*.sha256
+/dist/*receipt*.json
+
+# Python and test runtime output
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Local test output and evidence
+/tests/**/smoke_output*/
+/tests/**/release_acceptance*/
+/tests/**/deleted_exe_smoke*/
+/tests/**/deleted_exe_analysis*/
+/tests/**/case.sqlite
+/tests/**/raw/
+/tests/**/samples/
+/tests/**/evidence/
+/tests/schemas/
+
+# Local incident evidence
+*.tar
+*.tar.gz
+*.7z
+*.zip
+*.raw
+*.pcap
+*.pcapng
+*.sqlite
+*.db
+*.key
+*.pem
+*.p12
+*.pfx
+*.kdbx
+
+# Editor/OS files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Local build metadata
+.build/
+build-output/

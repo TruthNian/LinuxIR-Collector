@@ -1,0 +1,108 @@
+{
+  "release_id": "linux-ir-v15.1.0-dev.2",
+  "schema_version": "15.1",
+  "collector": {
+    "path": "collect_linux_ir_universal_v15_acquisition_candidate.sh",
+    "sha256": "0f6a9e082fe7b93a52ca766e65402f16d7d031c4b034b0a4457bb7efb40bb216",
+    "bytes": 211956,
+    "source_order": [
+      {
+        "path": "collector/core/common.sh",
+        "sha256": "6786c5d0fdaed0fb2139906660e24d00eb32bda337f3ce3389e23241b1a41cf4",
+        "bytes": 8915
+      },
+      {
+        "path": "collector/core/policy.sh",
+        "sha256": "0af0dba6c730f7db8f6ff676bccbb8d714f673471f80bc89839443ad930d53f0",
+        "bytes": 3956
+      },
+      {
+        "path": "collector/core/budget.sh",
+        "sha256": "e12bdde669d956a3c7f081af2694483e6876aaacb0c131589efe2c2248bd0131",
+        "bytes": 7363
+      },
+      {
+        "path": "collector/core/action_runner.sh",
+        "sha256": "f59c5054a2a0f54c2b9fc5f25d3f47f26ee839f4bfc45119349619279c142b1d",
+        "bytes": 4620
+      },
+      {
+        "path": "collector/core/status.sh",
+        "sha256": "db58ea2e752c7cb548343903c527b19d96a6c80c65f5cd543184f598153c6bd6",
+        "bytes": 7240
+      },
+      {
+        "path": "collector/modules/precheck.sh",
+        "sha256": "65d4e13fb6833e97cf848f7f2543acd5e210277e99002feac832a13252ab3875",
+        "bytes": 7378
+      },
+      {
+        "path": "collector/modules/network.sh",
+        "sha256": "bcbb56349cd689d5154686410b7fa0e7e439cd9db724c3f1e41de7ae4aa32b4e",
+        "bytes": 2621
+      },
+      {
+        "path": "collector/modules/volatile.sh",
+        "sha256": "d96af9c6b8f31c3fd3677fd2345bfb67c0379effa489783788954aa3c9985802",
+        "bytes": 17448
+      },
+      {
+        "path": "collector/modules/samples.sh",
+        "sha256": "f8208d1d27394d679f7783786cb6107faeed89f6dd6ca32eff0d22c7229021b3",
+        "bytes": 20213
+      },
+      {
+        "path": "collector/modules/transactions.sh",
+        "sha256": "2346cfad807e0906b7ffc75ac2d8c708622d2f96b7013cb42f2df76aaeca5a36",
+        "bytes": 6933
+      },
+      {
+        "path": "collector/modules/kernel.sh",
+        "sha256": "65c2a31c5954fba1ef996c5aa65aa1f0f40e7c7573bf9499ba59f8455fbc00ad",
+        "bytes": 2793
+      },
+      {
+        "path": "collector/modules/accounts.sh",
+        "sha256": "ab05edc6599faeceb5349491bdc67e61c3c2f7037fa642f02e070baf6ef8437c",
+        "bytes": 8645
+      },
+      {
+        "path": "collector/modules/persistence.sh",
+        "sha256": "8e63ad6412c40da19ca7d6888306d78829de1f1350cebab53551cb6ee784ab82",
+        "bytes": 21556
+      },
+      {
+        "path": "collector/modules/logs.sh",
+        "sha256": "fe219429ca907efb61f4c22c795d6fda2f91d5441020a44c2ecf5c864fc3ef53",
+        "bytes": 18123
+      },
+      {
+        "path": "collector/modules/filesystem.sh",
+        "sha256": "76f74913e6e85bdcf57b334d6fc47746c53f5334dfa89cf6010c5ef29f46c5f8",
+        "bytes": 23312
+      },
+      {
+        "path": "collector/modules/file_preservation.sh",
+        "sha256": "1cd01f4fbf7ae12f8425cd4d375f01b25459baf8078b4901504a8496c4da9dcf",
+        "bytes": 11252
+      },
+      {
+        "path": "collector/modules/containers.sh",
+        "sha256": "30fda2fea25f05f2f9fd292c5017a7e40158b8ec67fc835a796c2fea8403ebd3",
+        "bytes": 2049
+      },
+      {
+        "path": "collector/modules/finalize.sh",
+        "sha256": "9de7b841d286f9cd95fc829f30b6b1719ff339bf4e6ee461f877120f157eae82",
+        "bytes": 20379
+      },
+      {
+        "path": "collector/main.sh",
+        "sha256": "7e53e8cc3d913c9467a1e996b16476bc1b463d4a83dae0aba72c448a2d2d872a",
+        "bytes": 15598
+      }
+    ]
+  },
+  "trusted_analyzer_entrypoint": "analyzer/ir_analyze.py",
+  "build_environment_required": "Python standard library only"
+}

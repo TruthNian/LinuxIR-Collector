@@ -1,0 +1,16 @@
+requirement_id	component	verification
+REQ-SEC-001	analyzer.archive	unit:test_reject_absolute_member
+REQ-SEC-002	analyzer.archive	unit:test_reject_parent_traversal
+REQ-SEC-003	analyzer.archive	unit:test_link_members_are_never_materialized
+REQ-SEC-004	analyzer	inspection:no_package_code_execution
+REQ-ACT-001	collector.action_runner	unit:test_started_action_becomes_aborted
+REQ-ACT-002	collector.action_runner	unit:test_zero_exit_empty_not_automatically_success
+REQ-PROC-001	collector.volatile+analyzer	compat:v14_nonzero_handles_cannot_silently_derive_zero
+REQ-PROC-002	analyzer.model	unit:stable_hashed_main_exe_has_exactly_one_content
+REQ-SAMPLE-001	collector.samples+analyzer	unit:checkpoint_then_missing_is_incomplete
+REQ-SAMPLE-002	collector.samples+analyzer	unit:sample_failure_paths_emit_terminal_results
+REQ-PROC-003	collector.volatile+collector.finalize+analyzer	unit:stable_process_has_exactly_one_main_executable_evaluation
+REQ-PRESERVE-001	collector.samples+collector.finalize+collector.status+analyzer	unit:each_requirement_has_one_reconciled_terminal
+REQ-PRESERVE-002	collector.finalize+analyzer	unit:complete_result_artifact_hash_and_size_match
+REQ-SEAL-001	collector.finalize+analyzer.verify	unit:manifest_reference_validation
+REQ-PROFILE-001	collector.policies	inspection:core_actions_identical
