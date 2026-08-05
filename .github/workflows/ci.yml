@@ -1,0 +1,32 @@
+name: Linux IR Collector CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Validate shell syntax
+        shell: bash
+        run: |
+          find collector -type f -name '*.sh' -print0 | xargs -0 -n1 bash -n
+          bash -n tests/test_watchdog.sh
+
+      - name: Build deterministic collector
+        run: python build/build_release.py
+
+      - name: Run analyzer and release contract tests
+        run: python tests/run_tests.py
