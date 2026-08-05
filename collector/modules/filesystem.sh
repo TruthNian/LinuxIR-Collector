@@ -190,7 +190,9 @@ ir_filesystem_discover_candidates() {
                     vartmp=$1; shm=$2; proc=$3; sys=$4; dev=$5; run=$6; home=$7; varlib=$8; varcache=$9
                     # Volatile executable storage is searched first so a large
                     # normal set-id baseline cannot consume the candidate cap.
-                    find "$tmp" "$vartmp" "$shm" -xdev -type f \
+                    find "$tmp" "$vartmp" "$shm" -xdev \
+                        \( -path "$ir_root" -o -path "$ir_root/*" \) -prune -o \
+                        -type f \
                         \( -perm -0100 -o -perm -0010 -o -perm -0001 \) -print0 2>/dev/null | \
                         xargs -0 -r -n 1 "$helper" "$root_id" EXECUTABLE_IN_TRANSIENT_STORAGE 10 FULL "$candidate_dir" "$index" "$state" "$max_count"
                     find "$root" -xdev \

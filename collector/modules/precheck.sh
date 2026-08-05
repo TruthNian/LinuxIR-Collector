@@ -26,7 +26,7 @@ ir_record_supplied_component() {
         _ir_rsc_state=HASH_MISMATCH_OR_UNAVAILABLE
         IR_ADVISORY_PARTIAL=$((IR_ADVISORY_PARTIAL + 1))
     fi
-    printf '%s\t%s\t%s\t%s\t%s\tNOT_EXECUTED_CANDIDATE_RELEASE\n' \
+    printf '%s\t%s\t%s\t%s\t%s\tVERIFIED_ONLY_NOT_EXECUTED\n' \
         "$_ir_rsc_id" "$_ir_rsc_state" "$_ir_rsc_hex" "$_ir_rsc_expected" "$_ir_rsc_observed" \
         >> "$IR_ROOT/00_case/supplied_components.tsv"
 }

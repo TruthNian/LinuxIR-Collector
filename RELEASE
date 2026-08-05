@@ -1,6 +1,8 @@
-release_id=linux-ir-v15.2.0-dev.1
+release_id=linux-ir-v0.1.2
+product_version=0.1.2
+artifact_name=collect_linux_ir_universal_0.1.2.sh
 schema_version=15.2
 collector_api=15.2
 analyzer_api=15.2
 build_epoch_policy=SOURCE_DATE_EPOCH_or_zero
-stability=candidate
+stability=stable

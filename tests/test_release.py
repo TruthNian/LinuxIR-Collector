@@ -20,6 +20,15 @@ class ReleaseContractTests(unittest.TestCase):
         schema = json.loads((ROOT / "schemas/schema_manifest.json").read_text(encoding="utf-8"))
         analyzer_init = (ROOT / "analyzer/irv15/__init__.py").read_text(encoding="utf-8")
         policy = (ROOT / "collector/core/policy.sh").read_text(encoding="utf-8")
+        self.assertRegex(release["product_version"], r"^\d+\.\d+\.\d+$")
+        self.assertEqual(release["release_id"], f'linux-ir-v{release["product_version"]}')
+        self.assertEqual(release["stability"], "stable")
+        self.assertEqual(
+            release["artifact_name"],
+            f'collect_linux_ir_universal_{release["product_version"]}.sh',
+        )
+        self.assertNotIn("-dev", release["release_id"])
+        self.assertNotIn("candidate", release["artifact_name"])
         self.assertEqual(schema["release_id"], release["release_id"])
         self.assertEqual(schema["schema_version"], release["schema_version"])
         self.assertIn(f'RELEASE_ID = "{release["release_id"]}"', analyzer_init)
@@ -36,9 +45,21 @@ class ReleaseContractTests(unittest.TestCase):
         self.assertEqual(actual, declared)
 
     def test_generated_collector_matches_release_manifest(self) -> None:
+        release = dict(
+            line.split("=", 1)
+            for line in (ROOT / "RELEASE").read_text(encoding="utf-8").splitlines()
+            if line and not line.startswith("#")
+        )
         manifest = json.loads((ROOT / "dist" / "release_manifest.json").read_text(encoding="utf-8"))
         collector = ROOT / "dist" / manifest["collector"]["path"]
         payload = collector.read_bytes()
+        self.assertEqual(manifest["release_id"], release["release_id"])
+        self.assertEqual(manifest["product_version"], release["product_version"])
+        self.assertEqual(manifest["stability"], release["stability"])
+        self.assertEqual(manifest["schema_version"], release["schema_version"])
+        self.assertEqual(manifest["collector_api"], release["collector_api"])
+        self.assertEqual(manifest["analyzer_api"], release["analyzer_api"])
+        self.assertEqual(manifest["collector"]["path"], release["artifact_name"])
         self.assertEqual(hashlib.sha256(payload).hexdigest(), manifest["collector"]["sha256"])
         self.assertEqual(len(payload), manifest["collector"]["bytes"])
 
@@ -77,6 +98,11 @@ class ReleaseContractTests(unittest.TestCase):
             "standard-v15.0",
             "extended-v15.0",
             "collect_linux_ir_universal_v15_candidate.sh",
+            "collect_linux_ir_universal_v15_acquisition_candidate.sh",
+            "linux-ir-v15.2.0-dev.3",
+            "候选分支",
+            "候选版",
+            "NOT_EXECUTED_CANDIDATE_RELEASE",
         ]:
             self.assertNotIn(marker, text)
 

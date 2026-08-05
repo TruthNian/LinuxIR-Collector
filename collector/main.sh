@@ -1,7 +1,7 @@
 ir_usage() {
     cat <<'EOF'
 Usage:
-  sudo sh collect_linux_ir_universal_v15_acquisition_candidate.sh [options] OUTPUT_DIRECTORY
+  sudo sh collect_linux_ir_universal_VERSION.sh [options] OUTPUT_DIRECTORY
 
 Required:
   --asset-label ID              Asset label; safe characters only
@@ -309,6 +309,10 @@ ir_initialize_package() {
         "$EXEC_MAPPING_SAMPLING" "$FILESYSTEM_ROOT_TIMEOUT_SEC" \
         "$MAX_FILE_CANDIDATES_PER_ROOT" "$MAX_FILE_PRESERVES_PER_ROOT" \
         > "$IR_ROOT/00_case/effective_policy.tsv"
+    printf 'priority_net_table_timeout_sec\t%s\nmax_priority_net_table_bytes\t%s\nmax_priority_net_transaction_bytes\t%s\nmax_priority_net_action_bytes\t%s\n' \
+        "$PRIORITY_NET_TABLE_TIMEOUT_SEC" "$MAX_PRIORITY_NET_TABLE_BYTES" \
+        "$MAX_PRIORITY_NET_TRANSACTION_BYTES" "$MAX_PRIORITY_NET_ACTION_BYTES" \
+        >> "$IR_ROOT/00_case/effective_policy.tsv"
     printf 'component_id\tstate\tpath_hex\texpected_sha256\tobserved_sha256\tusage\n' > "$IR_ROOT/00_case/supplied_components.tsv"
     ir_write_embedded_schema || ir_die '写入 schema 失败'
 }

@@ -1,16 +1,23 @@
-# Linux IR v15.2（采集优先候选分支）
+# Linux IR Collector 0.1.2
 
-本目录是与 v14 分离的重构分支。唯一首要目标是：在失陷主机上用有界、可核验、
+这是 Linux 失陷主机取证采集器的首个正式稳定基线。唯一首要目标是：在失陷主机上用有界、可核验、
 尽量一次完成的方式保存准确而充足的证据。现场脚本只做事实采集、结构性候选发现、
 证据优先调度和内容保全；威胁判断与事件重建留给工作站分析。
 
-当前候选阶段实现（`linux-ir-v15.2.0-dev.1`）：
+版本身份：
+
+- 产品版本：`0.1.2`（release `linux-ir-v0.1.2`）；
+- 证据格式、采集器 API、分析器 API：`15.2`；
+- 正式现场脚本：`dist/collect_linux_ir_universal_0.1.2.sh`。
+
+当前正式版实现：
 
 - 模块化源码、可复现生成单文件现场脚本；
 - append-only 动作事件与每动作独立 stdout/stderr/status；
 - 多维整包状态，空输出不能仅凭退出码被判为成功；
 - `/proc` 全局低成本快照及删除态、临时目录主执行文件的自动晋级；
 - 每个 network namespace 的原始 socket 表和进程 socket FD 关系；
+- 高优先级进程在同一事务内的 FD 时间戳与 `/proc/<pid>/net/*` 表，避免只用早期全局快照误归因；
 - 高价值进程微事务、主执行文件和可执行映射原始证据；
 - 内容寻址样本、复制前后身份校验和三阶段样本生命周期；
 - 单调时钟绝对截止、动作级硬 watchdog 和逐对象共享时间片；
@@ -24,8 +31,8 @@
 - 安全流式读取 tar 的可信离线验证器；
 - v14 原始 executable handle 的兼容导入和静默派生失败检测。
 
-本分支仍是候选版，不覆盖现有 `collect_linux_ir_universal.sh`。生成物位于
-`dist/collect_linux_ir_universal_v15_acquisition_candidate.sh`，禁止手工编辑生成物。
+生成物由 `RELEASE` 和模块源码构建，禁止手工编辑。产品版本与证据协议版本分离，
+因此未来产品迭代不会无意义地破坏现有 `15.2` 证据包的兼容性。
 
 现场退出码：`0` 表示证据包已归档且可直接分析；`10` 表示证据仍可分析但存在
 明确缺口或预算边界；`20` 表示只保留了目录或归档失败；`30` 保留给结构/封存
@@ -43,7 +50,7 @@ python .\build\build_release.py
 ## 现场采集示例
 
 ```sh
-  sudo sh collect_linux_ir_universal_v15_acquisition_candidate.sh \
+  sudo sh collect_linux_ir_universal_0.1.2.sh \
   --profile extended \
   --asset-label 'server-a' \
   --case-id 'IR-20260804-01' \
@@ -57,7 +64,7 @@ python .\build\build_release.py
 如不希望现场生成压缩包：
 
 ```sh
-  sudo sh collect_linux_ir_universal_v15_acquisition_candidate.sh \
+  sudo sh collect_linux_ir_universal_0.1.2.sh \
   --profile standard --asset-label server-a --case-id CASE-001 \
   --no-archive /mnt/evidence
 ```
@@ -88,7 +95,27 @@ python .\analyzer\ir_analyze.py export-sample `
 - `standard` 与 `extended` 都采核心证据域，差别只在时间、数量与字节资源包络。
 - `forensic` 默认避免批量保存低价值进程的完整环境变量；只有 `full` 且对象因
   deleted/memfd/IOC 等结构原因晋级时，才保存完整环境变量到 restricted 区。
-- `--toolbox/--probe` 当前只核验并记录 hash，候选版不会执行它们。
+- `--toolbox/--probe` 当前只核验并记录 hash，正式版不会执行它们。
 - 当前主机内核若已被完全控制，本机证据可能被欺骗；需结合 EDR、网络、云平台、
   离线磁盘或内存证据。
-- 当前候选版不承诺全内存取证、离线磁盘恢复、云控制面证据或所有应用专用 parser。
+- 本版本不承诺全内存取证、离线磁盘恢复、云控制面证据或所有应用专用 parser。
+
+## 已验证范围
+
+- Ubuntu 真实主机与大容量本地数据盘；
+- `standard`、`extended` 以及无 IOC、`--ioc-file` 两类采集路径；
+- 真实失陷主机上的删除态恶意进程、网络与样本保全；
+- 生成、封存、离线验证和分析器结构校验的完整闭环。
+
+这一定义了 `0.1.2` 的支持基线，不等同于宣称所有 Linux 发行版、文件系统和对抗场景均为零风险。
+
+## 哈希边界
+
+哈希只在能够回答明确问题时使用：
+
+- 构建时计算一次正式现场脚本 SHA-256，用于确认实际执行的字节版本；
+- 样本和封存证据使用内容哈希，用于身份、去重、跨主机关联及复制完整性；
+- 归档传输后需要验收时，对最终证据包做一次完整性校验。
+
+哈希本身不证明文件恶意或主机安全。本项目不要求在多份文档中重复维护同一个哈希，
+也不把对同一对象反复重算哈希当作取证质量。

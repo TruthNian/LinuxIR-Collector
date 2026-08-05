@@ -8,7 +8,6 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-OUTPUT = ROOT / "dist" / "collect_linux_ir_universal_v15_acquisition_candidate.sh"
 MANIFEST = ROOT / "dist" / "release_manifest.json"
 ORDER = [
     "collector/core/common.sh",
@@ -43,11 +42,15 @@ def main() -> int:
         for line in (ROOT / "RELEASE").read_text(encoding="utf-8").splitlines()
         if line and not line.startswith("#")
     )
+    artifact_name = release["artifact_name"]
+    if Path(artifact_name).name != artifact_name or not artifact_name.endswith(".sh"):
+        raise ValueError("artifact_name must be a plain .sh filename")
+    output = ROOT / "dist" / artifact_name
     source_records = []
     body = [
         "#!/bin/sh\n",
         "# GENERATED FILE - DO NOT EDIT.\n",
-        f"# release_id={release['release_id']} schema={release['schema_version']}\n",
+        f"# release_id={release['release_id']} product={release['product_version']} schema={release['schema_version']}\n",
         f"IR_RELEASE_ID='{release['release_id']}'\n",
         f"IR_SCHEMA_VERSION='{release['schema_version']}'\n",
         "IR_CAN_REEXEC_ACTION_WORKER='1'\n",
@@ -55,23 +58,29 @@ def main() -> int:
     for relative in ORDER:
         path = ROOT / relative
         data = path.read_bytes().replace(b"\r\n", b"\n")
-        source_records.append({"path": relative, "sha256": sha256(data), "bytes": len(data)})
+        # The immutable Git tag identifies source-module bytes. Hash only the
+        # final deployed collector, where byte identity changes a decision.
+        source_records.append({"path": relative, "bytes": len(data)})
         text = data.decode("utf-8")
         if text.startswith("#!"):
             text = text.split("\n", 1)[1]
         body.extend([f"\n# BEGIN {relative}\n", text, f"\n# END {relative}\n"])
     payload = "".join(body).encode("utf-8")
-    OUTPUT.parent.mkdir(parents=True, exist_ok=True)
-    OUTPUT.write_bytes(payload)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_bytes(payload)
     try:
-        os.chmod(OUTPUT, 0o755)
+        os.chmod(output, 0o755)
     except OSError:
         pass
     manifest = {
         "release_id": release["release_id"],
+        "product_version": release["product_version"],
+        "stability": release["stability"],
         "schema_version": release["schema_version"],
+        "collector_api": release["collector_api"],
+        "analyzer_api": release["analyzer_api"],
         "collector": {
-            "path": OUTPUT.name,
+            "path": output.name,
             "sha256": sha256(payload),
             "bytes": len(payload),
             "source_order": source_records,
@@ -80,7 +89,7 @@ def main() -> int:
         "build_environment_required": "Python standard library only",
     }
     MANIFEST.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    print(OUTPUT)
+    print(output)
     print(manifest["collector"]["sha256"])
     return 0
 

@@ -1,23 +1,25 @@
 # Versioning and reproducibility
 
-The collector, analyzer, schema, and build output must describe one immutable build.
+Product releases and evidence-protocol versions are independent:
 
-Every release build must record:
+- current product release: `linux-ir-v0.1.2` / Git tag `v0.1.2`;
+- stability: `stable`;
+- evidence schema, collector API and analyzer API: `15.2`.
 
-- release/tag;
-- source-tree SHA-256;
-- Git commit;
-- collector SHA-256 and byte count;
-- analyzer and schema hashes;
-- build tool/runtime versions;
-- the exact command line used for collection.
+`RELEASE` is the single authority for the product release, artifact name, protocol versions and stability. Analyzer constants, embedded schema and generated build metadata must match it. Active policy identifiers retain the `v15.2` protocol suffix.
 
-The exact executed collector must be retained with each evidence package or in a controlled artifact store. A release name alone is not sufficient: the same release name must never identify multiple different script bytes.
+## Identity that affects a decision
 
-Current migration baseline:
+- The Git commit and annotated tag identify the reviewed source tree.
+- `dist/release_manifest.json` records one SHA-256 and byte count for the final generated collector. This answers whether two deployed scripts are byte-for-byte the same release artifact.
+- Evidence-package metadata records the exact collection command. The executed collector must be retained with the case or be retrievable from the controlled release store.
+- Samples and sealed evidence use content hashes where identity, deduplication, cross-host correlation or copy integrity depends on them.
 
-- `RELEASE`: `linux-ir-v15.2.0-dev.1`;
-- current generated collector: SHA-256 `0f6a9e082fe7b93a52ca766e65402f16d7d031c4b034b0a4457bb7efb40bb216`;
-- stability: candidate, not stable.
+## Deliberate non-requirements
 
-Release metadata, analyzer constants and active policy identifiers must match `RELEASE`; duplicated inactive policy files are not permitted.
+- Do not manually duplicate the same collector hash across documentation.
+- Do not repeatedly hash the same unchanged object without a new trust or transfer boundary.
+- Do not require separate source-tree, analyzer and schema hashes when the immutable Git commit/tag already identifies those bytes.
+- Do not interpret a matching hash as proof that content is benign or malicious.
+
+The release manifest is generated, not hand-edited. The same release ID must never refer to different collector bytes.

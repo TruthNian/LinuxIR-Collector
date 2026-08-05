@@ -1,105 +1,90 @@
 {
-  "release_id": "linux-ir-v15.2.0-dev.1",
+  "release_id": "linux-ir-v0.1.2",
+  "product_version": "0.1.2",
+  "stability": "stable",
   "schema_version": "15.2",
+  "collector_api": "15.2",
+  "analyzer_api": "15.2",
   "collector": {
-    "path": "collect_linux_ir_universal_v15_acquisition_candidate.sh",
-    "sha256": "b53cce627b267106b1daefc3663584cfec4ab8f777610e98c20c89f16e2b89c2",
-    "bytes": 275269,
+    "path": "collect_linux_ir_universal_0.1.2.sh",
+    "sha256": "3934b2e0864d5b3e4fbdf109ea7ce2e76f5b0ef15320d6f0ccca41fb11675629",
+    "bytes": 305608,
     "source_order": [
       {
         "path": "collector/core/common.sh",
-        "sha256": "0a95a0ab326608686e964ea98860f00c1ec70d8e087d736151e221345b102100",
         "bytes": 22799
       },
       {
         "path": "collector/core/policy.sh",
-        "sha256": "525d629c58b519f10c75c156391ffad197619cc1d6475f608220d1d4c6609daa",
-        "bytes": 4186
+        "bytes": 4792
       },
       {
         "path": "collector/core/budget.sh",
-        "sha256": "85e4c9b71ff337e7e0f7e64a02778120cef2da9b6224795e609d5026c23ee08e",
         "bytes": 12212
       },
       {
         "path": "collector/core/action_runner.sh",
-        "sha256": "07ca77b622efc991fb6ee4977564d0e3a8074086a47bba277e1de9c836da59b6",
-        "bytes": 26405
+        "bytes": 26552
       },
       {
         "path": "collector/core/status.sh",
-        "sha256": "db58ea2e752c7cb548343903c527b19d96a6c80c65f5cd543184f598153c6bd6",
         "bytes": 7240
       },
       {
         "path": "collector/modules/precheck.sh",
-        "sha256": "65d4e13fb6833e97cf848f7f2543acd5e210277e99002feac832a13252ab3875",
-        "bytes": 7378
+        "bytes": 7374
       },
       {
         "path": "collector/modules/network.sh",
-        "sha256": "bcbb56349cd689d5154686410b7fa0e7e439cd9db724c3f1e41de7ae4aa32b4e",
         "bytes": 2621
       },
       {
         "path": "collector/modules/volatile.sh",
-        "sha256": "d96af9c6b8f31c3fd3677fd2345bfb67c0379effa489783788954aa3c9985802",
         "bytes": 17448
       },
       {
         "path": "collector/modules/samples.sh",
-        "sha256": "29420a0dbe8cd2af32e52f3cf22e9fe187252fcc2e9cd8db45e2a8c06f049ed6",
         "bytes": 30809
       },
       {
         "path": "collector/modules/transactions.sh",
-        "sha256": "7ae4082d975e156d96a7168b0917bb065a396c210d3504138d1d832b8dd1dfdb",
-        "bytes": 7423
+        "bytes": 22763
       },
       {
         "path": "collector/modules/kernel.sh",
-        "sha256": "65c2a31c5954fba1ef996c5aa65aa1f0f40e7c7573bf9499ba59f8455fbc00ad",
         "bytes": 2793
       },
       {
         "path": "collector/modules/accounts.sh",
-        "sha256": "ab05edc6599faeceb5349491bdc67e61c3c2f7037fa642f02e070baf6ef8437c",
         "bytes": 8645
       },
       {
         "path": "collector/modules/persistence.sh",
-        "sha256": "8e63ad6412c40da19ca7d6888306d78829de1f1350cebab53551cb6ee784ab82",
         "bytes": 21556
       },
       {
         "path": "collector/modules/logs.sh",
-        "sha256": "fe219429ca907efb61f4c22c795d6fda2f91d5441020a44c2ecf5c864fc3ef53",
-        "bytes": 18123
+        "bytes": 19893
       },
       {
         "path": "collector/modules/filesystem.sh",
-        "sha256": "9667e44bfe1708e6e22e7d2975dab7a322983613cffa04ad77fe7a4dcac1912f",
-        "bytes": 23665
+        "bytes": 23772
       },
       {
         "path": "collector/modules/file_preservation.sh",
-        "sha256": "cff7dfaea7ab90ca1136c62de35c0df32d3b8ddbcbbec4072af30da0ab7e10ea",
         "bytes": 18064
       },
       {
         "path": "collector/modules/containers.sh",
-        "sha256": "30fda2fea25f05f2f9fd292c5017a7e40158b8ec67fc835a796c2fea8403ebd3",
         "bytes": 2049
       },
       {
         "path": "collector/modules/finalize.sh",
-        "sha256": "d1883fe5945683e3b9ca5b94859df743c5a68d0201c4b14d261d5fe89dbfa8de",
-        "bytes": 20420
+        "bytes": 32442
       },
       {
         "path": "collector/main.sh",
-        "sha256": "e73a1b72b0570b5d3b2b1b2da8338649504f7e6fee298f6b31d1ccc4ac6862e0",
-        "bytes": 19839
+        "bytes": 20190
       }
     ]
   },

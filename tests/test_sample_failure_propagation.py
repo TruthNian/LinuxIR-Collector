@@ -183,7 +183,7 @@ IR_CURRENT_ACTION_DIR="$IR_ROOT/01_raw/actions/test"
 printf 'requirement_id\\tobject_class\\towner_id\\treason\\tpriority\\trequested_level\\tlocator_ref\\n' > "$IR_ROOT/00_case/preservation_requirements.tsv"
 printf 'requirement_id\\tattempt_id\\toutcome\\tartifact_ref\\tsha256\\tbytes\\tidentity_state\\tgap_reason\\n' > "$IR_ROOT/00_case/preservation_results.tsv"
 printf 'gap_id\\tdomain\\tobject_id\\treason\\tstatus\\tdetail_ref\\n' > "$IR_ROOT/00_case/evidence_gaps.tsv"
-printf 'process_id\\tpid\\ttransaction_id\\tstart_ticks_pre\\tstart_ticks_post\\tidentity_state\\tsample_result\\n' > "$IR_ROOT/02_host_advisory/priority_transactions.tsv"
+printf 'process_id\\tpid\\ttransaction_id\\tstart_ticks_pre\\tstart_ticks_post\\tidentity_state\\tsample_result\\tnetwork_result\\n' > "$IR_ROOT/02_host_advisory/priority_transactions.tsv"
 printf 'source_id\\tprocess_id\\tsource_kind\\tlocator_raw_ref\\tsha256\\tbytes\\tcompleteness\\tcopy_state\\tbinding_id\\n' > "$IR_ROOT/03_samples/sample_sources.tsv"
 printf 'source_id\\tstage\\trealtime_epoch\\tmonotonic_ns\\tstate\\tartifact_ref\\tsha256\\tbytes\\n' > "$IR_ROOT/03_samples/sample_lifecycle.tsv"
 printf 'binding_id\\tprocess_id\\tobject_kind\\tsha256\\tcompleteness\\tidentity_state\\n' > "$IR_ROOT/03_samples/content_bindings.tsv"
@@ -241,6 +241,37 @@ awk -F '\\t' '$2 == "PRESERVATION" && $4 == "COPY_FAILED" && $5 == "INCOMPLETE" 
                 capture_output=True,
                 timeout=10,
                 check=False,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr + "\n" + result.stdout)
+
+    def test_priority_transaction_captures_same_process_network_tables(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            script = f'''\
+set -eu
+. "{ROOT / "collector/core/common.sh"}"
+. "{ROOT / "collector/core/budget.sh"}"
+. "{ROOT / "collector/modules/volatile.sh"}"
+. "{ROOT / "collector/modules/transactions.sh"}"
+IR_ROOT="{temp}/case"
+IR_CURRENT_ACTION_DIR="$IR_ROOT/action"
+mkdir -p "$IR_CURRENT_ACTION_DIR" "$IR_ROOT/01_raw/volatile/priority_transactions/test"
+: > "$IR_CURRENT_ACTION_DIR/artifact_refs.txt"
+ACTION_TIMEOUT_SEC=10
+IR_ACTION_DEADLINE_MONO_SEC=$(( $(ir_monotonic_sec) + 10 ))
+IR_GLOBAL_DEADLINE_MONO_SEC=$(( $(ir_monotonic_sec) + 10 ))
+MAX_PRIORITY_NET_TABLE_BYTES=1048576
+MAX_PRIORITY_NET_TRANSACTION_BYTES=4194304
+MAX_PRIORITY_NET_ACTION_BYTES=8388608
+PRIORITY_NET_TABLE_TIMEOUT_SEC=5
+IR_PRIORITY_NET_BYTES_USED=0
+dir="$IR_ROOT/01_raw/volatile/priority_transactions/test/tx1"
+mkdir -p "$dir"
+ir_capture_proc_links "$$" "$dir"
+ir_capture_priority_network_tables "$$" "$dir" pre_test
+awk -F '\\t' '$2 == "tcp" && $10 == "FULL" && $5 != "NONE" {{found=1}} END {{exit !found}}' "$dir/net_index.tsv"
+'''
+            result = subprocess.run(
+                ["/bin/sh", "-c", script], text=True, capture_output=True, timeout=15, check=False
             )
         self.assertEqual(result.returncode, 0, result.stderr + "\n" + result.stdout)
 

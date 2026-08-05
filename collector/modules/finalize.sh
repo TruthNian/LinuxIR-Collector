@@ -18,6 +18,9 @@ ir_write_embedded_schema() {
     "process_observations": "1.0",
     "main_executable_observations": "1.0",
     "main_executable_evaluations": "1.0",
+    "priority_transactions": "1.0",
+    "priority_transaction_network": "1.0",
+    "priority_transaction_fd": "1.0",
     "mapping_observations": "1.0",
     "sample_sources": "1.0",
     "sample_lifecycle": "1.0",
@@ -61,6 +64,162 @@ ir_validate_preseal_action_registry() {
     [ "$_ir_vpar_missing" -eq 0 ]
 }
 
+ir_validate_preseal_priority_transaction_contract() {
+    # The transaction tables are a cross-artifact contract, not a best-effort
+    # log.  Validate them before the manifest is sealed so an incomplete
+    # network/fd relationship is reported as a gap instead of silently
+    # appearing complete to the workstation analyzer.
+    _ir_pt_bad=0
+    _ir_pt_tx="$IR_ROOT/02_host_advisory/priority_transactions.tsv"
+    [ -f "$_ir_pt_tx" ] || {
+        printf 'MISSING_PRIORITY_TRANSACTIONS_TABLE\n' >> "$IR_ROOT/99_diagnostics/preseal_failures.tsv"
+        IR_PRIORITY_TX_CONTRACT_BAD=1
+        return 1
+    }
+    _ir_pt_header=$(sed -n '1p' "$_ir_pt_tx" 2>/dev/null || printf '')
+    _ir_pt_expected='process_id	pid	transaction_id	start_ticks_pre	start_ticks_post	identity_state	sample_result	network_result'
+    [ "$_ir_pt_header" = "$_ir_pt_expected" ] || {
+        printf 'INVALID_PRIORITY_TRANSACTIONS_HEADER\n' >> "$IR_ROOT/99_diagnostics/preseal_failures.tsv"
+        _ir_pt_bad=$((_ir_pt_bad + 1))
+    }
+    while IFS="$IR_TAB" read -r _ir_pt_process _ir_pt_pid _ir_pt_txid _ir_pt_pre _ir_pt_post _ir_pt_identity _ir_pt_sample _ir_pt_network
+    do
+        [ "$_ir_pt_process" = process_id ] && continue
+        [ -n "$_ir_pt_process" ] || continue
+        case $_ir_pt_process in *[!A-Za-z0-9._-]*|'')
+            printf 'INVALID_PRIORITY_TRANSACTION_PROCESS_ID\t%s\n' "$_ir_pt_process" >> "$IR_ROOT/99_diagnostics/preseal_failures.tsv"
+            _ir_pt_bad=$((_ir_pt_bad + 1)); continue ;;
+        esac
+        case $_ir_pt_txid in tx1|tx2) : ;; *)
+            printf 'INVALID_PRIORITY_TRANSACTION_ID\t%s\t%s\n' "$_ir_pt_process" "$_ir_pt_txid" >> "$IR_ROOT/99_diagnostics/preseal_failures.tsv"
+            _ir_pt_bad=$((_ir_pt_bad + 1)); continue ;;
+        esac
+        case $_ir_pt_identity in STABLE|CHANGED_DURING_READ) : ;; CHANGED_BEFORE_TRANSACTION) continue ;; *)
+            printf 'INVALID_PRIORITY_TRANSACTION_IDENTITY\t%s\t%s\n' "$_ir_pt_process" "$_ir_pt_identity" >> "$IR_ROOT/99_diagnostics/preseal_failures.tsv"
+            _ir_pt_bad=$((_ir_pt_bad + 1)); continue ;;
+        esac
+        _ir_pt_dir="$IR_ROOT/01_raw/volatile/priority_transactions/$_ir_pt_process/$_ir_pt_txid"
+        for _ir_pt_required in link_ns_net.raw fd_pre_index.tsv fd_post_index.tsv fd_snapshots.tsv net_index.tsv
+        do
+            if [ ! -f "$_ir_pt_dir/$_ir_pt_required" ]; then
+                printf 'MISSING_PRIORITY_TRANSACTION_ARTIFACT\t%s\t%s\n' "$_ir_pt_process" "$_ir_pt_required" >> "$IR_ROOT/99_diagnostics/preseal_failures.tsv"
+                _ir_pt_bad=$((_ir_pt_bad + 1))
+            fi
+        done
+        for _ir_pt_phase in pre post
+        do
+            _ir_pt_fd="$_ir_pt_dir/fd_${_ir_pt_phase}_index.tsv"
+            [ -f "$_ir_pt_fd" ] || continue
+            _ir_pt_fd_header=$(sed -n '1p' "$_ir_pt_fd" 2>/dev/null || printf '')
+            _ir_pt_fd_expected='snapshot_id	fd	target_path_hex	target_raw_ref	target_kind	socket_inode'
+            [ "$_ir_pt_fd_header" = "$_ir_pt_fd_expected" ] || {
+                printf 'INVALID_PRIORITY_FD_INDEX_HEADER\t%s\n' "$_ir_pt_fd" >> "$IR_ROOT/99_diagnostics/preseal_failures.tsv"
+                _ir_pt_bad=$((_ir_pt_bad + 1))
+                continue
+            }
+            while IFS="$IR_TAB" read -r _ir_fd_snap _ir_fd_num _ir_fd_hex _ir_fd_ref _ir_fd_kind _ir_fd_inode
+            do
+                [ "$_ir_fd_snap" = snapshot_id ] && continue
+                [ -n "$_ir_fd_num" ] || continue
+                case $_ir_fd_num in *[!0-9]*)
+                    printf 'INVALID_PRIORITY_FD_NUMBER\t%s\n' "$_ir_pt_fd" >> "$IR_ROOT/99_diagnostics/preseal_failures.tsv"
+                    _ir_pt_bad=$((_ir_pt_bad + 1)) ;;
+                esac
+                if [ "$_ir_fd_ref" = NONE ] || [ ! -f "$IR_ROOT/$_ir_fd_ref" ]; then
+                    printf 'MISSING_PRIORITY_FD_TARGET\t%s\t%s\n' "$_ir_pt_fd" "$_ir_fd_ref" >> "$IR_ROOT/99_diagnostics/preseal_failures.tsv"
+                    _ir_pt_bad=$((_ir_pt_bad + 1))
+                fi
+                case $_ir_fd_kind in SOCKET|NON_SOCKET) : ;; *)
+                    printf 'INVALID_PRIORITY_FD_KIND\t%s\t%s\n' "$_ir_pt_fd" "$_ir_fd_kind" >> "$IR_ROOT/99_diagnostics/preseal_failures.tsv"
+                    _ir_pt_bad=$((_ir_pt_bad + 1)) ;;
+                esac
+            done < "$_ir_pt_fd"
+        done
+        _ir_pt_snap="$_ir_pt_dir/fd_snapshots.tsv"
+        if [ -f "$_ir_pt_snap" ]; then
+            _ir_pt_snap_header=$(sed -n '1p' "$_ir_pt_snap" 2>/dev/null || printf '')
+            _ir_pt_snap_expected=$(printf 'snapshot_id\tphase\tstart_epoch\tstart_monotonic_ns\tend_epoch\tend_monotonic_ns\tobserved_fds\tsocket_fds\tbounded\tsnapshot_state\tread_failures')
+            [ "$_ir_pt_snap_header" = "$_ir_pt_snap_expected" ] || {
+                printf 'INVALID_PRIORITY_FD_SNAPSHOT_HEADER\t%s\n' "$_ir_pt_snap" >> "$IR_ROOT/99_diagnostics/preseal_failures.tsv"
+                _ir_pt_bad=$((_ir_pt_bad + 1))
+            }
+            while IFS="$IR_TAB" read -r _ir_snap_id _ir_snap_phase _ir_snap_se _ir_snap_sm _ir_snap_ee _ir_snap_em _ir_snap_count _ir_snap_sockets _ir_snap_bounded _ir_snap_state _ir_snap_failures
+            do
+                [ "$_ir_snap_id" = snapshot_id ] && continue
+                case $_ir_snap_phase in pre|post) : ;; *) _ir_pt_bad=$((_ir_pt_bad + 1)); printf 'INVALID_PRIORITY_FD_SNAPSHOT_PHASE\t%s\n' "$_ir_pt_snap" >> "$IR_ROOT/99_diagnostics/preseal_failures.tsv" ;; esac
+                case $_ir_snap_state in SUCCESS|EMPTY_VALIDATED|DENIED|RACED|PARTIAL|BOUNDED_COUNT) : ;; *) _ir_pt_bad=$((_ir_pt_bad + 1)); printf 'INVALID_PRIORITY_FD_SNAPSHOT_STATE\t%s\n' "$_ir_pt_snap" >> "$IR_ROOT/99_diagnostics/preseal_failures.tsv" ;; esac
+                case $_ir_snap_failures in *[!0-9]*|'') _ir_pt_bad=$((_ir_pt_bad + 1)); printf 'INVALID_PRIORITY_FD_SNAPSHOT_FAILURE_COUNT\t%s\n' "$_ir_pt_snap" >> "$IR_ROOT/99_diagnostics/preseal_failures.tsv" ;; esac
+                case $_ir_snap_bounded in 0|1) : ;; *) _ir_pt_bad=$((_ir_pt_bad + 1)); printf 'INVALID_PRIORITY_FD_SNAPSHOT_BOUND\t%s\n' "$_ir_pt_snap" >> "$IR_ROOT/99_diagnostics/preseal_failures.tsv" ;; esac
+            done < "$_ir_pt_snap"
+        fi
+        _ir_pt_net="$_ir_pt_dir/net_index.tsv"
+        [ -f "$_ir_pt_net" ] || continue
+        _ir_pt_net_header=$(sed -n '1p' "$_ir_pt_net" 2>/dev/null || printf '')
+        _ir_pt_net_expected='fd_snapshot_id	table_name	netns_inode	source_path	artifact_ref	capture_start_epoch	capture_start_monotonic_ns	capture_end_epoch	capture_end_monotonic_ns	status	bytes	limit_bytes	stderr_ref	raw_budget_state'
+        [ "$_ir_pt_net_header" = "$_ir_pt_net_expected" ] || {
+            printf 'INVALID_PRIORITY_NETWORK_INDEX_HEADER\t%s\n' "$_ir_pt_net" >> "$IR_ROOT/99_diagnostics/preseal_failures.tsv"
+            _ir_pt_bad=$((_ir_pt_bad + 1)); continue
+        }
+        _ir_pt_net_rows=0
+        _ir_pt_seen_tcp=0; _ir_pt_seen_tcp6=0; _ir_pt_seen_udp=0; _ir_pt_seen_udp6=0
+        _ir_pt_seen_raw=0; _ir_pt_seen_raw6=0; _ir_pt_seen_unix=0; _ir_pt_seen_netlink=0
+        while IFS="$IR_TAB" read -r _ir_net_snap _ir_net_name _ir_netns _ir_net_src _ir_net_ref _ir_net_se _ir_net_sm _ir_net_ee _ir_net_em _ir_net_status _ir_net_bytes _ir_net_limit _ir_net_err _ir_net_budget
+        do
+            [ "$_ir_net_snap" = fd_snapshot_id ] && continue
+            [ -n "$_ir_net_name" ] || continue
+            _ir_pt_net_rows=$((_ir_pt_net_rows + 1))
+            case $_ir_net_name in tcp|tcp6|udp|udp6|raw|raw6|unix|netlink) : ;; *)
+                printf 'INVALID_PRIORITY_NETWORK_TABLE\t%s\t%s\n' "$_ir_pt_net" "$_ir_net_name" >> "$IR_ROOT/99_diagnostics/preseal_failures.tsv"
+                _ir_pt_bad=$((_ir_pt_bad + 1)) ;;
+            esac
+            case $_ir_net_name in
+                tcp) _ir_pt_seen_tcp=$((_ir_pt_seen_tcp + 1)) ;;
+                tcp6) _ir_pt_seen_tcp6=$((_ir_pt_seen_tcp6 + 1)) ;;
+                udp) _ir_pt_seen_udp=$((_ir_pt_seen_udp + 1)) ;;
+                udp6) _ir_pt_seen_udp6=$((_ir_pt_seen_udp6 + 1)) ;;
+                raw) _ir_pt_seen_raw=$((_ir_pt_seen_raw + 1)) ;;
+                raw6) _ir_pt_seen_raw6=$((_ir_pt_seen_raw6 + 1)) ;;
+                unix) _ir_pt_seen_unix=$((_ir_pt_seen_unix + 1)) ;;
+                netlink) _ir_pt_seen_netlink=$((_ir_pt_seen_netlink + 1)) ;;
+            esac
+            case $_ir_net_status in NOT_PRESENT|FULL|EMPTY_VALIDATED|BOUNDED_TIME|BOUNDED_BYTES|READ_FAILED|UNSUPPORTED) : ;; *)
+                printf 'INVALID_PRIORITY_NETWORK_STATUS\t%s\t%s\n' "$_ir_pt_net" "$_ir_net_status" >> "$IR_ROOT/99_diagnostics/preseal_failures.tsv"
+                _ir_pt_bad=$((_ir_pt_bad + 1)) ;;
+            esac
+            case $_ir_net_bytes in *[!0-9]*|'') _ir_pt_bad=$((_ir_pt_bad + 1)); printf 'INVALID_PRIORITY_NETWORK_BYTES\t%s\n' "$_ir_pt_net" >> "$IR_ROOT/99_diagnostics/preseal_failures.tsv" ;; esac
+            case $_ir_net_limit in *[!0-9]*|'') _ir_pt_bad=$((_ir_pt_bad + 1)); printf 'INVALID_PRIORITY_NETWORK_LIMIT\t%s\n' "$_ir_pt_net" >> "$IR_ROOT/99_diagnostics/preseal_failures.tsv" ;; esac
+            case $_ir_net_budget in NOT_CONFIGURED|UNAVAILABLE|ENFORCED) : ;; *) _ir_pt_bad=$((_ir_pt_bad + 1)); printf 'INVALID_PRIORITY_NETWORK_BUDGET_STATE\t%s\n' "$_ir_pt_net" >> "$IR_ROOT/99_diagnostics/preseal_failures.tsv" ;; esac
+            case $_ir_net_status in
+                FULL)
+                    if [ "$_ir_net_ref" = NONE ] || [ "$_ir_net_bytes" = 0 ]; then
+                        _ir_pt_bad=$((_ir_pt_bad + 1)); printf 'INVALID_PRIORITY_NETWORK_FULL_SEMANTICS\t%s\n' "$_ir_pt_net" >> "$IR_ROOT/99_diagnostics/preseal_failures.tsv"
+                    fi ;;
+                EMPTY_VALIDATED)
+                    if [ "$_ir_net_ref" = NONE ] || [ "$_ir_net_bytes" != 0 ]; then
+                        _ir_pt_bad=$((_ir_pt_bad + 1)); printf 'INVALID_PRIORITY_NETWORK_EMPTY_SEMANTICS\t%s\n' "$_ir_pt_net" >> "$IR_ROOT/99_diagnostics/preseal_failures.tsv"
+                    fi ;;
+                NOT_PRESENT)
+                    if [ "$_ir_net_ref" != NONE ] || [ "$_ir_net_bytes" != 0 ]; then
+                        _ir_pt_bad=$((_ir_pt_bad + 1)); printf 'INVALID_PRIORITY_NETWORK_NOT_PRESENT_SEMANTICS\t%s\n' "$_ir_pt_net" >> "$IR_ROOT/99_diagnostics/preseal_failures.tsv"
+                    fi ;;
+            esac
+            if [ "$_ir_net_ref" != NONE ] && [ ! -f "$IR_ROOT/$_ir_net_ref" ]; then
+                printf 'MISSING_PRIORITY_NETWORK_ARTIFACT\t%s\t%s\n' "$_ir_pt_net" "$_ir_net_ref" >> "$IR_ROOT/99_diagnostics/preseal_failures.tsv"
+                _ir_pt_bad=$((_ir_pt_bad + 1))
+            fi
+            if [ "$_ir_net_err" != NONE ] && [ ! -f "$IR_ROOT/$_ir_net_err" ]; then
+                printf 'MISSING_PRIORITY_NETWORK_STDERR\t%s\t%s\n' "$_ir_pt_net" "$_ir_net_err" >> "$IR_ROOT/99_diagnostics/preseal_failures.tsv"
+                _ir_pt_bad=$((_ir_pt_bad + 1))
+            fi
+        done < "$_ir_pt_net"
+        if [ "$_ir_pt_net_rows" -ne 8 ] || [ "$_ir_pt_seen_tcp" -ne 1 ] || [ "$_ir_pt_seen_tcp6" -ne 1 ] || [ "$_ir_pt_seen_udp" -ne 1 ] || [ "$_ir_pt_seen_udp6" -ne 1 ] || [ "$_ir_pt_seen_raw" -ne 1 ] || [ "$_ir_pt_seen_raw6" -ne 1 ] || [ "$_ir_pt_seen_unix" -ne 1 ] || [ "$_ir_pt_seen_netlink" -ne 1 ]; then
+            _ir_pt_bad=$((_ir_pt_bad + 1)); printf 'INCOMPLETE_PRIORITY_NETWORK_TABLE_SET\t%s\n' "$_ir_pt_net" >> "$IR_ROOT/99_diagnostics/preseal_failures.tsv"
+        fi
+    done < "$_ir_pt_tx"
+    IR_PRIORITY_TX_CONTRACT_BAD=$_ir_pt_bad
+    [ "$_ir_pt_bad" -eq 0 ]
+}
+
 module_preseal_validation() {
     _ir_missing_process_refs=0
     _ir_missing_main_exe_refs=0
@@ -82,7 +241,9 @@ module_preseal_validation() {
     _ir_bad_sample_hash=0
     _ir_bad_sample_size=0
     _ir_required_action_missing=0
+    _ir_priority_tx_contract_bad=0
     ir_validate_preseal_action_registry || _ir_required_action_missing=1
+    ir_validate_preseal_priority_transaction_contract || _ir_priority_tx_contract_bad=1
     _ir_result_keys="$IR_ROOT/99_diagnostics/preservation_result_keys.tsv"
     : > "$_ir_result_keys"
 
@@ -304,10 +465,12 @@ module_preseal_validation() {
         "${IR_PRESERVATION_REQUIRED_COUNT:-0}" "$_ir_requirement_unterminated" "$_ir_requirement_bad_ref" \
         "$_ir_requirement_duplicate" "$_ir_result_duplicate" "$_ir_result_unknown_requirement" \
         >> "$IR_ROOT/00_case/preseal_invariants.tsv"
+    printf 'priority_transaction_contract	%s	bad=%s\n' \
+        "$([ "${_ir_priority_tx_contract_bad:-0}" -eq 0 ] && printf PASS || printf FAIL)" \
+        "${_ir_priority_tx_contract_bad:-0}" >> "$IR_ROOT/00_case/preseal_invariants.tsv"
     ir_record_output 00_case/preseal_invariants.tsv
     ir_record_output 00_case/preservation_results_reconciled.tsv
-
-    _ir_failure_total=$((_ir_missing_process_refs + _ir_missing_main_exe_refs + _ir_missing_sample_refs + _ir_bad_sample_hash + _ir_bad_sample_size + _ir_semantic_failures + _ir_process_eval_missing + _ir_process_eval_duplicate + _ir_process_eval_gap + _ir_requirement_unterminated + _ir_requirement_bad_ref + _ir_requirement_duplicate + _ir_result_duplicate + _ir_result_unknown_requirement + _ir_required_action_missing))
+    _ir_failure_total=$((_ir_missing_process_refs + _ir_missing_main_exe_refs + _ir_missing_sample_refs + _ir_bad_sample_hash + _ir_bad_sample_size + _ir_semantic_failures + _ir_process_eval_missing + _ir_process_eval_duplicate + _ir_process_eval_gap + _ir_requirement_unterminated + _ir_requirement_bad_ref + _ir_requirement_duplicate + _ir_result_duplicate + _ir_result_unknown_requirement + _ir_required_action_missing + _ir_priority_tx_contract_bad))
     if [ "$_ir_failure_total" -gt 0 ]; then
         ir_set_action_status ERROR CROSS_ARTIFACT_INVARIANT_FAILED
         return 1

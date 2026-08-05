@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import sqlite3
 import tarfile
 import tempfile
 import unittest
@@ -16,7 +17,7 @@ import sys
 sys.path.insert(0, str(ANALYZER))
 
 from irv15.archive import ArchiveSafetyError, EvidenceSource  # noqa: E402
-from irv15.model import verify_source  # noqa: E402
+from irv15.model import analyze_to_directory, verify_source  # noqa: E402
 
 
 def _manifest(root: Path) -> None:
@@ -168,6 +169,35 @@ def _write_preservation_contract(
     _manifest(root)
 
 
+def _add_full_content_binding(
+    root: Path,
+    *,
+    binding_id: str,
+    owner_id: str,
+    object_kind: str,
+    payload: bytes = b"preserved-content",
+) -> str:
+    digest = hashlib.sha256(payload).hexdigest()
+    content = root / f"03_samples/sha256/{digest}.bin"
+    content.parent.mkdir(parents=True, exist_ok=True)
+    content.write_bytes(payload)
+    locator_ref = f"03_samples/source_locators/{binding_id}.raw"
+    locator = root / locator_ref
+    locator.parent.mkdir(parents=True, exist_ok=True)
+    locator.write_bytes(b"/preserved/source")
+    with (root / "03_samples/sample_sources.tsv").open("a", encoding="ascii") as handle:
+        handle.write(
+            f"source_{binding_id}\t{owner_id}\t{object_kind}\t{locator_ref}\t"
+            f"{digest}\t{len(payload)}\tFULL\tSTABLE\t{binding_id}\n"
+        )
+    with (root / "03_samples/content_bindings.tsv").open("a", encoding="ascii") as handle:
+        handle.write(
+            f"{binding_id}\t{owner_id}\t{object_kind}\t{digest}\tFULL\tSTABLE\n"
+        )
+    _manifest(root)
+    return digest
+
+
 class ArchiveSafetyTests(unittest.TestCase):
     def test_reject_absolute_member(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
@@ -241,6 +271,122 @@ class SemanticTests(unittest.TestCase):
             codes = {item["code"] for item in result.issues}
             self.assertIn("INV_SAMPLE_MEMBER_MISSING", codes)
             self.assertIn("INV_BINDING_WITHOUT_CONTENT", codes)
+
+    def test_host_filesystem_binding_is_not_required_to_name_a_process(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            temp_path = Path(temp)
+            root = temp_path / "ir_linux_host_binding"
+            root.mkdir()
+            _write_v15(root)
+            _add_full_content_binding(
+                root,
+                binding_id="binding_fs_candidate_1",
+                owner_id="HOST_FILESYSTEM",
+                object_kind="FILESYSTEM_CANDIDATE",
+            )
+            archive = temp_path / "host-binding.tar.gz"
+            _archive_directory(root, archive)
+            result = verify_source(archive)
+            codes = {item["code"] for item in result.issues}
+            self.assertNotIn("INV_BINDING_UNKNOWN_PROCESS", codes)
+            self.assertFalse(result.has_errors, result.issues)
+
+    def test_host_filesystem_binding_requires_the_host_owner_namespace(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            temp_path = Path(temp)
+            root = temp_path / "ir_linux_bad_host_binding"
+            root.mkdir()
+            _write_v15(root)
+            _add_full_content_binding(
+                root,
+                binding_id="binding_fs_candidate_bad_owner",
+                owner_id="boot_123_456",
+                object_kind="FILESYSTEM_CANDIDATE",
+            )
+            archive = temp_path / "bad-host-binding.tar.gz"
+            _archive_directory(root, archive)
+            result = verify_source(archive)
+            self.assertIn(
+                "INV_BINDING_HOST_OWNER_INVALID",
+                {item["code"] for item in result.issues},
+            )
+
+    def test_process_binding_still_requires_a_known_process(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            temp_path = Path(temp)
+            root = temp_path / "ir_linux_unknown_process_binding"
+            root.mkdir()
+            _write_v15(root)
+            _add_full_content_binding(
+                root,
+                binding_id="binding_unknown_process",
+                owner_id="not_a_process",
+                object_kind="MAIN_EXE",
+            )
+            archive = temp_path / "unknown-process-binding.tar.gz"
+            _archive_directory(root, archive)
+            result = verify_source(archive)
+            self.assertIn(
+                "INV_BINDING_UNKNOWN_PROCESS",
+                {item["code"] for item in result.issues},
+            )
+
+    def test_known_process_binding_keeps_process_scope(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            temp_path = Path(temp)
+            root = temp_path / "ir_linux_known_process_binding"
+            root.mkdir()
+            _write_v15(root)
+            _add_full_content_binding(
+                root,
+                binding_id="binding_known_process",
+                owner_id="boot_123_456",
+                object_kind="MAIN_EXE",
+            )
+            archive = temp_path / "known-process-binding.tar.gz"
+            _archive_directory(root, archive)
+            result = verify_source(archive)
+            codes = {item["code"] for item in result.issues}
+            self.assertNotIn("INV_BINDING_UNKNOWN_PROCESS", codes)
+            self.assertNotIn("INV_BINDING_OWNER_SCOPE_UNKNOWN", codes)
+            self.assertFalse(result.has_errors, result.issues)
+
+    def test_normalized_database_preserves_host_scoped_content_binding(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            temp_path = Path(temp)
+            root = temp_path / "ir_linux_host_binding_database"
+            root.mkdir()
+            _write_v15(root)
+            digest = _add_full_content_binding(
+                root,
+                binding_id="binding_fs_candidate_db",
+                owner_id="HOST_FILESYSTEM",
+                object_kind="FILESYSTEM_CANDIDATE",
+            )
+            archive = temp_path / "host-binding-database.tar.gz"
+            _archive_directory(root, archive)
+            result = verify_source(archive)
+            self.assertFalse(result.has_errors, result.issues)
+            output = temp_path / "analysis"
+            analyze_to_directory(archive, output, result)
+            connection = sqlite3.connect(output / "case.sqlite")
+            try:
+                row = connection.execute(
+                    "SELECT owner_id, owner_scope, object_kind, sha256 "
+                    "FROM content_bindings WHERE binding_id=?",
+                    ("binding_fs_candidate_db",),
+                ).fetchone()
+                executable_count = connection.execute(
+                    "SELECT COUNT(*) FROM executable_bindings WHERE binding_id=?",
+                    ("binding_fs_candidate_db",),
+                ).fetchone()[0]
+            finally:
+                connection.close()
+            self.assertEqual(
+                row,
+                ("HOST_FILESYSTEM", "HOST", "FILESYSTEM_CANDIDATE", digest),
+            )
+            self.assertEqual(executable_count, 0)
 
     def test_unclosed_started_action_is_aborted_invariant(self) -> None:
         with tempfile.TemporaryDirectory() as temp:

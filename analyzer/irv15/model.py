@@ -4,12 +4,33 @@ import csv
 import hashlib
 import io
 import json
+import re
 import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable
 
 from .archive import ArchiveSafetyError, EvidenceSource, parse_gnu_sha256sums, sha256_path
+
+
+PROCESS_BOUND_OBJECT_KINDS = {"MAIN_EXE"}
+HOST_BOUND_OBJECT_OWNERS = {"FILESYSTEM_CANDIDATE": "HOST_FILESYSTEM"}
+
+
+def _binding_owner_scope(object_kind: str) -> str:
+    """Return the identity namespace used by a v15 content binding.
+
+    The v15.0 wire table retained the column name ``process_id`` even after
+    content-addressed preservation was extended to host-filesystem objects.
+    Its value is therefore an owner identifier for non-process object kinds.
+    Keep that compatibility detail at the analyzer boundary instead of
+    pretending every preserved object belongs to a process.
+    """
+    if object_kind in PROCESS_BOUND_OBJECT_KINDS or object_kind.startswith("MAPPING_"):
+        return "PROCESS"
+    if object_kind in HOST_BOUND_OBJECT_OWNERS:
+        return "HOST"
+    return "UNKNOWN"
 
 
 @dataclass
@@ -98,6 +119,285 @@ def _validate_control_rows(
 
 def _row_count(source: EvidenceSource, relative: str) -> int:
     return len(_dict_rows(source, relative))
+
+
+def _exact_tsv_header(
+    result: ValidationResult,
+    source: EvidenceSource,
+    relative: str,
+    expected: tuple[str, ...],
+    code: str,
+) -> bool:
+    """Validate a wire-table header without trusting DictReader's recovery."""
+    if not source.exists(relative):
+        result.add("ERROR", f"{code}_MISSING", relative, "schema")
+        return False
+    try:
+        data = source.read_text(relative, limit=1024 * 1024)
+    except Exception as exc:
+        result.add("ERROR", f"{code}_READ_FAILED", f"{relative}:{exc}", "seal")
+        return False
+    lines = data.splitlines()
+    observed = tuple(lines[0].split("\t")) if lines else tuple()
+    if observed != expected:
+        result.add("ERROR", f"{code}_HEADER_INVALID", f"{relative}:{observed!r}", "schema")
+        return False
+    return True
+
+
+def _uint_field(result: ValidationResult, value: str, location: str, *, allow_zero: bool = True) -> bool:
+    if not value or not value.isdigit() or (not allow_zero and value == "0"):
+        result.add("ERROR", "INV_PRIORITY_NUMERIC_FIELD", f"{location}:{value!r}")
+        return False
+    return True
+
+
+def _safe_transaction_component(value: str) -> bool:
+    return bool(value) and re.fullmatch(r"[A-Za-z0-9._-]+", value) is not None
+
+
+PRIORITY_TX_HEADER = (
+    "process_id", "pid", "transaction_id", "start_ticks_pre", "start_ticks_post",
+    "identity_state", "sample_result", "network_result",
+)
+FD_INDEX_HEADER = ("snapshot_id", "fd", "target_path_hex", "target_raw_ref", "target_kind", "socket_inode")
+FD_SNAPSHOT_HEADER = (
+    "snapshot_id", "phase", "start_epoch", "start_monotonic_ns", "end_epoch",
+    "end_monotonic_ns", "observed_fds", "socket_fds", "bounded", "snapshot_state",
+    "read_failures",
+)
+NETWORK_INDEX_HEADER = (
+    "fd_snapshot_id", "table_name", "netns_inode", "source_path", "artifact_ref",
+    "capture_start_epoch", "capture_start_monotonic_ns", "capture_end_epoch",
+    "capture_end_monotonic_ns", "status", "bytes", "limit_bytes", "stderr_ref",
+    "raw_budget_state",
+)
+
+
+def _validate_priority_transaction_contract(
+    source: EvidenceSource,
+    result: ValidationResult,
+    schema: dict,
+    process_ids: set[str],
+) -> None:
+    """Validate the table-declared transaction/network evidence contract.
+
+    This is deliberately conditional on the schema declaration so legacy
+    archives remain analyzable.  The validator checks relationships between
+    control rows and evidence artifacts; it never opens or executes samples.
+    """
+    tables = schema.get("tables", {})
+    # Legacy archives carried an older priority_transactions table. Enforce
+    # this contract only when the schema explicitly declares the new table,
+    # not merely because a legacy file with the same name exists.
+    declared = "priority_transactions" in tables
+    if not declared:
+        return
+    tx_path = "02_host_advisory/priority_transactions.tsv"
+    if not _exact_tsv_header(result, source, tx_path, PRIORITY_TX_HEADER, "PRIORITY_TX"):
+        return
+    tx_rows = _dict_rows(source, tx_path)
+    result.counts["priority_transactions"] = len(tx_rows)
+    all_process_ids = set(process_ids)
+    process_pid_map: dict[str, str] = {}
+    for row in _dict_rows(source, "01_raw/volatile/process_observations.tsv"):
+        if row.get("boot_id") and row.get("pid") and row.get("start_ticks_pre"):
+            process_id = f"{row['boot_id']}_{row['pid']}_{row['start_ticks_pre']}"
+            all_process_ids.add(process_id)
+            process_pid_map[process_id] = row["pid"]
+    tx_keys: set[tuple[str, str]] = set()
+
+    valid_identity = {"STABLE", "CHANGED_DURING_READ", "CHANGED_BEFORE_TRANSACTION"}
+    valid_network = {
+        "SUCCESS", "DENIED", "PARTIAL", "BOUNDED_TIME", "BOUNDED_BYTES",
+        "CHANGED_DURING_READ", "UNKNOWN",
+    }
+    for index, row in enumerate(tx_rows, start=2):
+        process_id = row.get("process_id", "")
+        tx = row.get("transaction_id", "")
+        location = f"{tx_path}:{index}"
+        malformed = False
+        if not _safe_transaction_component(process_id):
+            result.add("ERROR", "INV_PRIORITY_TX_PROCESS_ID_INVALID", f"{location}:{process_id!r}")
+            malformed = True
+        elif process_id not in all_process_ids:
+            result.add("ERROR", "INV_PRIORITY_TX_UNKNOWN_PROCESS", f"{location}:{process_id}")
+        expected_pid = process_pid_map.get(process_id)
+        if expected_pid and row.get("pid") != expected_pid:
+            result.add("ERROR", "INV_PRIORITY_TX_PID_MISMATCH", f"{location}:{row.get('pid')}:{expected_pid}")
+        key = (process_id, tx)
+        if key in tx_keys:
+            result.add("ERROR", "INV_PRIORITY_TX_DUPLICATE", f"{location}:{process_id}:{tx}")
+        tx_keys.add(key)
+        if not _uint_field(result, row.get("pid", ""), f"{location}:pid"):
+            malformed = True
+        if tx not in {"tx1", "tx2"}:
+            result.add("ERROR", "INV_PRIORITY_TX_ID_INVALID", f"{location}:{tx!r}")
+            malformed = True
+        for field_name in ("start_ticks_pre", "start_ticks_post"):
+            if not _uint_field(result, row.get(field_name, ""), f"{location}:{field_name}"):
+                malformed = True
+        if row.get("identity_state") not in valid_identity:
+            result.add("ERROR", "INV_PRIORITY_TX_IDENTITY_INVALID", f"{location}:{row.get('identity_state', '')!r}")
+            malformed = True
+        sample_result = row.get("sample_result", "")
+        if not (sample_result.isdigit() or sample_result in {"UNKNOWN", "NONE"}):
+            result.add("ERROR", "INV_PRIORITY_TX_SAMPLE_RESULT_INVALID", f"{location}:{sample_result!r}")
+            malformed = True
+        network_result = row.get("network_result", "")
+        if network_result not in valid_network:
+            result.add("ERROR", "INV_PRIORITY_TX_NETWORK_RESULT_INVALID", f"{location}:{network_result!r}")
+            malformed = True
+        if malformed or not _safe_transaction_component(process_id) or tx not in {"tx1", "tx2"}:
+            continue
+
+        # A pre-transaction identity change intentionally has no volatile
+        # children. Empty directories are not evidence members and cannot be
+        # asserted by the offline analyzer.
+        if row.get("identity_state") == "CHANGED_BEFORE_TRANSACTION":
+            continue
+        tx_dir = f"01_raw/volatile/priority_transactions/{process_id}/{tx}"
+        if not source.has_prefix(tx_dir):
+            result.add("ERROR", "INV_PRIORITY_TX_DIR_MISSING", f"{location}:{tx_dir}", "seal")
+            continue
+        for required in ("link_ns_net.raw", "fd_pre_index.tsv", "fd_post_index.tsv", "fd_snapshots.tsv", "net_index.tsv"):
+            if not source.exists(f"{tx_dir}/{required}"):
+                result.add("ERROR", "INV_PRIORITY_TX_ARTIFACT_MISSING", f"{location}:{tx_dir}/{required}", "seal")
+
+        index_ids: dict[str, set[str]] = {"pre": set(), "post": set()}
+        for phase in ("pre", "post"):
+            path = f"{tx_dir}/fd_{phase}_index.tsv"
+            if not _exact_tsv_header(result, source, path, FD_INDEX_HEADER, "FD_INDEX"):
+                continue
+            fd_rows = _dict_rows(source, path)
+            result.counts["priority_fd_rows"] = result.counts.get("priority_fd_rows", 0) + len(fd_rows)
+            for fd_index, fd_row in enumerate(fd_rows, start=2):
+                fd_location = f"{path}:{fd_index}"
+                snap_id = fd_row.get("snapshot_id", "")
+                if not snap_id:
+                    result.add("ERROR", "INV_FD_INDEX_SNAPSHOT_ID_EMPTY", fd_location)
+                else:
+                    index_ids[phase].add(snap_id)
+                if not _uint_field(result, fd_row.get("fd", ""), f"{fd_location}:fd"):
+                    pass
+                target_ref = fd_row.get("target_raw_ref", "")
+                if target_ref in {"", "NONE"} or not source.exists(target_ref):
+                    result.add("ERROR", "INV_FD_TARGET_REF_MISSING", f"{fd_location}:{target_ref}", "seal")
+                path_hex = fd_row.get("target_path_hex", "")
+                if path_hex != "UNAVAILABLE" and (not path_hex or len(path_hex) % 2 or any(ch not in "0123456789abcdef" for ch in path_hex)):
+                    result.add("ERROR", "INV_FD_TARGET_HEX_INVALID", f"{fd_location}:{path_hex!r}")
+                if fd_row.get("target_kind") not in {"SOCKET", "NON_SOCKET"}:
+                    result.add("ERROR", "INV_FD_TARGET_KIND_INVALID", f"{fd_location}:{fd_row.get('target_kind', '')!r}")
+                inode = fd_row.get("socket_inode", "")
+                if inode not in {"NONE", "UNKNOWN"} and not inode.isdigit():
+                    result.add("ERROR", "INV_FD_SOCKET_INODE_INVALID", f"{fd_location}:{inode!r}")
+
+        snap_path = f"{tx_dir}/fd_snapshots.tsv"
+        snap_ids: dict[str, set[str]] = {"pre": set(), "post": set()}
+        snap_rows_by_phase: dict[str, list[dict[str, str]]] = {"pre": [], "post": []}
+        if _exact_tsv_header(result, source, snap_path, FD_SNAPSHOT_HEADER, "FD_SNAPSHOT"):
+            for snap_index, snap_row in enumerate(_dict_rows(source, snap_path), start=2):
+                snap_location = f"{snap_path}:{snap_index}"
+                phase = snap_row.get("phase", "")
+                if phase not in snap_ids:
+                    result.add("ERROR", "INV_FD_SNAPSHOT_PHASE_INVALID", f"{snap_location}:{phase!r}")
+                    continue
+                snap_id = snap_row.get("snapshot_id", "")
+                snap_ids[phase].add(snap_id)
+                snap_rows_by_phase[phase].append(snap_row)
+                for field_name in ("start_epoch", "start_monotonic_ns", "end_epoch", "end_monotonic_ns", "observed_fds", "socket_fds", "read_failures"):
+                    _uint_field(result, snap_row.get(field_name, ""), f"{snap_location}:{field_name}")
+                if snap_row.get("bounded") not in {"0", "1"}:
+                    result.add("ERROR", "INV_FD_SNAPSHOT_BOUNDED_INVALID", f"{snap_location}:{snap_row.get('bounded', '')!r}")
+                state = snap_row.get("snapshot_state", "")
+                if state not in {"SUCCESS", "EMPTY_VALIDATED", "DENIED", "RACED", "PARTIAL", "BOUNDED_COUNT"}:
+                    result.add("ERROR", "INV_FD_SNAPSHOT_STATE_INVALID", f"{snap_location}:{state!r}")
+                if snap_row.get("start_monotonic_ns", "0").isdigit() and snap_row.get("end_monotonic_ns", "0").isdigit() and int(snap_row["end_monotonic_ns"]) < int(snap_row["start_monotonic_ns"]):
+                    result.add("ERROR", "INV_FD_SNAPSHOT_TIME_REVERSED", snap_location)
+                if state == "BOUNDED_COUNT" and snap_row.get("bounded") != "1":
+                    result.add("ERROR", "INV_FD_SNAPSHOT_BOUND_STATE_MISMATCH", snap_location)
+                if state == "EMPTY_VALIDATED" and snap_row.get("observed_fds") != "0":
+                    result.add("ERROR", "INV_FD_SNAPSHOT_EMPTY_COUNT_MISMATCH", snap_location)
+                if state == "SUCCESS" and snap_row.get("read_failures") != "0":
+                    result.add("ERROR", "INV_FD_SNAPSHOT_SUCCESS_WITH_READ_FAILURE", snap_location)
+        if len(snap_rows_by_phase["pre"]) != 1 or len(snap_rows_by_phase["post"]) != 1:
+            result.add("ERROR", "INV_FD_SNAPSHOT_PHASE_COUNT", f"{tx_dir}:pre={len(snap_rows_by_phase['pre'])}:post={len(snap_rows_by_phase['post'])}")
+        for phase in ("pre", "post"):
+            if index_ids[phase] and not index_ids[phase].issubset(snap_ids[phase]):
+                result.add("ERROR", "INV_FD_SNAPSHOT_STATE_MISSING", f"{tx_dir}:{phase}")
+
+        net_path = f"{tx_dir}/net_index.tsv"
+        net_rows: list[dict[str, str]] = []
+        if _exact_tsv_header(result, source, net_path, NETWORK_INDEX_HEADER, "NETWORK_INDEX"):
+            net_rows = _dict_rows(source, net_path)
+            result.counts["priority_network_rows"] = result.counts.get("priority_network_rows", 0) + len(net_rows)
+            valid_tables = {"tcp", "tcp6", "udp", "udp6", "raw", "raw6", "unix", "netlink"}
+            valid_status = {"NOT_PRESENT", "FULL", "EMPTY_VALIDATED", "BOUNDED_TIME", "BOUNDED_BYTES", "READ_FAILED", "UNSUPPORTED"}
+            observed_tables: set[str] = set()
+            for net_index, net_row in enumerate(net_rows, start=2):
+                net_location = f"{net_path}:{net_index}"
+                if net_row.get("table_name") not in valid_tables:
+                    result.add("ERROR", "INV_NETWORK_TABLE_INVALID", f"{net_location}:{net_row.get('table_name', '')!r}")
+                table_name = net_row.get("table_name", "")
+                if table_name in observed_tables:
+                    result.add("ERROR", "INV_NETWORK_TABLE_DUPLICATE", net_location)
+                observed_tables.add(table_name)
+                if net_row.get("fd_snapshot_id") not in snap_ids["pre"]:
+                    result.add("ERROR", "INV_NETWORK_FD_SNAPSHOT_MISMATCH", net_location)
+                if net_row.get("netns_inode") not in {"UNKNOWN"} and not net_row.get("netns_inode", "").isdigit():
+                    result.add("ERROR", "INV_NETWORK_NETNS_INVALID", f"{net_location}:{net_row.get('netns_inode', '')!r}")
+                if net_row.get("source_path") != f"/proc/{row.get('pid')}/net/{net_row.get('table_name', '')}":
+                    result.add("ERROR", "INV_NETWORK_SOURCE_PATH_INVALID", net_location)
+                if net_row.get("status") not in valid_status:
+                    result.add("ERROR", "INV_NETWORK_STATUS_INVALID", f"{net_location}:{net_row.get('status', '')!r}")
+                for field_name in ("capture_start_epoch", "capture_start_monotonic_ns", "capture_end_epoch", "capture_end_monotonic_ns", "bytes", "limit_bytes"):
+                    _uint_field(result, net_row.get(field_name, ""), f"{net_location}:{field_name}")
+                if net_row.get("capture_start_monotonic_ns", "0").isdigit() and net_row.get("capture_end_monotonic_ns", "0").isdigit() and int(net_row["capture_end_monotonic_ns"]) < int(net_row["capture_start_monotonic_ns"]):
+                    result.add("ERROR", "INV_NETWORK_TIME_REVERSED", net_location)
+                artifact = net_row.get("artifact_ref", "")
+                if artifact != "NONE" and not source.exists(artifact):
+                    result.add("ERROR", "INV_NETWORK_ARTIFACT_MISSING", f"{net_location}:{artifact}", "seal")
+                elif artifact != "NONE" and net_row.get("bytes", "").isdigit() and source.size(artifact) != int(net_row["bytes"]):
+                    result.add("ERROR", "INV_NETWORK_ARTIFACT_SIZE_MISMATCH", f"{net_location}:{artifact}", "seal")
+                if net_row.get("status") == "FULL" and (artifact == "NONE" or not net_row.get("bytes", "").isdigit() or int(net_row.get("bytes", "0")) <= 0):
+                    result.add("ERROR", "INV_NETWORK_FULL_WITHOUT_BYTES", net_location)
+                if net_row.get("status") == "EMPTY_VALIDATED" and (artifact == "NONE" or net_row.get("bytes") != "0"):
+                    result.add("ERROR", "INV_NETWORK_EMPTY_SEMANTICS_INVALID", net_location)
+                if net_row.get("status") == "NOT_PRESENT" and (artifact != "NONE" or net_row.get("bytes") != "0"):
+                    result.add("ERROR", "INV_NETWORK_NOT_PRESENT_SEMANTICS_INVALID", net_location)
+                stderr = net_row.get("stderr_ref", "")
+                if stderr != "NONE" and not source.exists(stderr):
+                    result.add("ERROR", "INV_NETWORK_STDERR_MISSING", f"{net_location}:{stderr}", "seal")
+                if net_row.get("raw_budget_state") not in {"NOT_CONFIGURED", "UNAVAILABLE", "ENFORCED"}:
+                    result.add("ERROR", "INV_NETWORK_RAW_BUDGET_STATE_INVALID", f"{net_location}:{net_row.get('raw_budget_state', '')!r}")
+            if observed_tables != valid_tables or len(net_rows) != len(valid_tables):
+                result.add("ERROR", "INV_NETWORK_TABLE_SET_INCOMPLETE", f"{location}:{sorted(observed_tables)}")
+            observed_status = {net_row.get("status") for net_row in net_rows}
+            expected_network = row.get("network_result")
+            if expected_network == "SUCCESS" and ({"READ_FAILED", "UNSUPPORTED"} & observed_status):
+                result.add("ERROR", "INV_NETWORK_RESULT_UNDERREPORTS_FAILURE", f"{location}:SUCCESS")
+            if expected_network == "SUCCESS" and any(net_row.get("raw_budget_state") == "UNAVAILABLE" for net_row in net_rows):
+                result.add("ERROR", "INV_NETWORK_RESULT_BUDGET_UNAVAILABLE", location)
+            if expected_network == "DENIED" and any(status != "NOT_PRESENT" for status in observed_status):
+                result.add("ERROR", "INV_NETWORK_RESULT_DENIED_MISMATCH", location)
+            if expected_network == "PARTIAL" and not ({"READ_FAILED", "UNSUPPORTED", "BOUNDED_TIME", "BOUNDED_BYTES"} & observed_status):
+                pre_ns = source.read_text(f"{tx_dir}/link_ns_net.raw").strip() if source.exists(f"{tx_dir}/link_ns_net.raw") else ""
+                post_ns = source.read_text(f"{tx_dir}/link_ns_net_post.raw").strip() if source.exists(f"{tx_dir}/link_ns_net_post.raw") else ""
+                if not pre_ns or not post_ns or pre_ns == post_ns:
+                    result.add("ERROR", "INV_NETWORK_RESULT_PARTIAL_MISMATCH", location)
+            if expected_network == "CHANGED_DURING_READ":
+                pre_ns = source.read_text(f"{tx_dir}/link_ns_net.raw").strip() if source.exists(f"{tx_dir}/link_ns_net.raw") else ""
+                post_ns = source.read_text(f"{tx_dir}/link_ns_net_post.raw").strip() if source.exists(f"{tx_dir}/link_ns_net_post.raw") else ""
+                if not pre_ns or not post_ns or pre_ns == post_ns:
+                    result.add("ERROR", "INV_NETWORK_RESULT_NAMESPACE_MISMATCH", location)
+            if expected_network == "BOUNDED_TIME" and "BOUNDED_TIME" not in observed_status:
+                result.add("ERROR", "INV_NETWORK_RESULT_BOUND_MISMATCH", f"{location}:TIME")
+            if expected_network == "BOUNDED_BYTES" and "BOUNDED_BYTES" not in observed_status:
+                result.add("ERROR", "INV_NETWORK_RESULT_BOUND_MISMATCH", f"{location}:BYTES")
+            if expected_network == "UNKNOWN":
+                result.add("ERROR", "INV_PRIORITY_TX_NETWORK_RESULT_UNKNOWN", location)
+        if row.get("identity_state") == "STABLE" and not source.exists(f"{tx_dir}/link_ns_net_post.raw"):
+            result.add("ERROR", "INV_PRIORITY_TX_POST_NETNS_MISSING", f"{location}:{tx_dir}", "seal")
 
 
 def identify_format(source: EvidenceSource) -> str:
@@ -262,6 +562,7 @@ def validate_v15(source: EvidenceSource, result: ValidationResult) -> None:
         for row in processes
         if row.get("identity_state") == "STABLE"
     }
+    _validate_priority_transaction_contract(source, result, schema, process_ids)
     evaluations_by_process: dict[str, list[dict[str, str]]] = {}
     for row in main_evaluations:
         evaluations_by_process.setdefault(row.get("process_id", ""), []).append(row)
@@ -337,8 +638,24 @@ def validate_v15(source: EvidenceSource, result: ValidationResult) -> None:
         digest = row.get("sha256", "").lower()
         if row.get("completeness") == "FULL" and digest not in valid_hashes:
             result.add("ERROR", "INV_BINDING_WITHOUT_CONTENT", binding_id)
-        if row.get("process_id") not in process_ids:
-            result.add("ERROR", "INV_BINDING_UNKNOWN_PROCESS", binding_id)
+        object_kind = row.get("object_kind", "")
+        owner_id = row.get("process_id", "")
+        owner_scope = _binding_owner_scope(object_kind)
+        if owner_scope == "PROCESS":
+            if owner_id not in process_ids:
+                result.add("ERROR", "INV_BINDING_UNKNOWN_PROCESS", binding_id)
+        elif owner_scope == "HOST":
+            expected_owner = HOST_BOUND_OBJECT_OWNERS[object_kind]
+            if owner_id != expected_owner:
+                result.add(
+                    "ERROR", "INV_BINDING_HOST_OWNER_INVALID",
+                    f"{binding_id}:{owner_id}:{expected_owner}",
+                )
+        else:
+            result.add(
+                "WARNING", "INV_BINDING_OWNER_SCOPE_UNKNOWN",
+                f"{binding_id}:{object_kind}",
+            )
     for binding_id, expected in stable_sample_bindings.items():
         row = binding_rows.get(binding_id)
         if row is None:
@@ -630,6 +947,15 @@ def initialize_sqlite(path: Path) -> sqlite3.Connection:
           completeness TEXT NOT NULL,
           package_ref TEXT
         );
+        CREATE TABLE content_bindings(
+          binding_id TEXT PRIMARY KEY,
+          owner_id TEXT NOT NULL,
+          owner_scope TEXT NOT NULL,
+          object_kind TEXT NOT NULL,
+          sha256 TEXT,
+          identity_state TEXT,
+          FOREIGN KEY(sha256) REFERENCES content_objects(sha256)
+        );
         CREATE TABLE executable_bindings(
           binding_id TEXT PRIMARY KEY,
           process_id TEXT NOT NULL,
@@ -693,13 +1019,24 @@ def analyze_to_directory(source_path: Path, output: Path, result: ValidationResu
                         (digest, int(row.get("bytes") or 0), "FULL", f"03_samples/sha256/{digest}.bin"),
                     )
             for row in _dict_rows(source, "03_samples/content_bindings.tsv"):
+                owner_id = row.get("process_id", "")
+                object_kind = row.get("object_kind", "")
+                owner_scope = _binding_owner_scope(object_kind)
                 db.execute(
-                    "INSERT OR IGNORE INTO executable_bindings VALUES(?,?,?,?,?)",
+                    "INSERT OR IGNORE INTO content_bindings VALUES(?,?,?,?,?,?)",
                     (
-                        row.get("binding_id"), row.get("process_id"), row.get("object_kind"),
+                        row.get("binding_id"), owner_id, owner_scope, object_kind,
                         row.get("sha256") or None, row.get("identity_state"),
                     ),
                 )
+                if owner_scope == "PROCESS":
+                    db.execute(
+                        "INSERT OR IGNORE INTO executable_bindings VALUES(?,?,?,?,?)",
+                        (
+                            row.get("binding_id"), owner_id, object_kind,
+                            row.get("sha256") or None, row.get("identity_state"),
+                        ),
+                    )
         elif result.format == "v14-compat":
             for row in _dict_rows(source, "00_meta/process_executable_handles.tsv"):
                 process_id = row.get("process_id", "")
@@ -722,6 +1059,10 @@ def analyze_to_directory(source_path: Path, output: Path, result: ValidationResu
                     binding_id = hashlib.sha256(
                         f"{process_id}\0{row.get('snapshot_id','')}\0{digest}".encode()
                     ).hexdigest()
+                    db.execute(
+                        "INSERT OR IGNORE INTO content_bindings VALUES(?,?,?,?,?,?)",
+                        (binding_id, process_id, "PROCESS", "MAIN_EXE", digest, "STABLE"),
+                    )
                     db.execute(
                         "INSERT OR IGNORE INTO executable_bindings VALUES(?,?,?,?,?)",
                         (binding_id, process_id, "MAIN_EXE", digest, "STABLE"),

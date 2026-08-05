@@ -40,9 +40,16 @@ ir_logs_active_source() {
         /var/log/boot.log)
             return 0
             ;;
-        /var/log/journal/*/system.journal|/run/log/journal/*/system.journal|\
-        /var/log/journal/*/user-*.journal|/run/log/journal/*/user-*.journal)
+        /var/log/journal/*/system.journal|/run/log/journal/*/system.journal)
             return 0
+            ;;
+        /var/log/journal/*/user-*.journal|/run/log/journal/*/user-*.journal)
+            _ir_las_base=${1##*/}
+            case $_ir_las_base in
+                user-*'@'*.journal) return 1 ;;
+                user-*.journal) return 0 ;;
+            esac
+            return 1
             ;;
         *) return 1 ;;
     esac
@@ -241,15 +248,19 @@ ir_logs_consider_source() {
         case $_ir_ls_decision in
             NOT_SELECTED_OUTSIDE_DEEP_WINDOW)
                 _ir_ls_status=EMPTY_VALIDATED
+                _ir_log_omitted_window=$((_ir_log_omitted_window + 1))
                 ;;
             NOT_SELECTED_TIME_LIMIT)
                 _ir_ls_status=BOUNDED_TIME
+                _ir_log_omitted_time=$((_ir_log_omitted_time + 1))
                 ;;
             NOT_SELECTED_RAW_BUDGET)
                 _ir_ls_status=BOUNDED_BYTES
+                _ir_log_omitted_bytes=$((_ir_log_omitted_bytes + 1))
                 ;;
             *)
                 _ir_ls_status=BOUNDED_COUNT
+                _ir_log_omitted_count=$((_ir_log_omitted_count + 1))
                 ;;
         esac
         _ir_ls_rep=INVENTORY_ONLY
@@ -265,7 +276,9 @@ ir_logs_consider_source() {
         _ir_ls_gap=$IR_LOG_CAPTURE_GAP
         case $_ir_ls_status in
             SUCCESS) _ir_log_ok=$((_ir_log_ok + 1)) ;;
-            BOUNDED_TIME|BOUNDED_BYTES|BOUNDED_COUNT) _ir_log_bounded=$((_ir_log_bounded + 1)) ;;
+            BOUNDED_TIME) _ir_log_bounded=$((_ir_log_bounded + 1)); _ir_log_bounded_time=$((_ir_log_bounded_time + 1)) ;;
+            BOUNDED_BYTES) _ir_log_bounded=$((_ir_log_bounded + 1)); _ir_log_bounded_bytes=$((_ir_log_bounded_bytes + 1)) ;;
+            BOUNDED_COUNT) _ir_log_bounded=$((_ir_log_bounded + 1)); _ir_log_bounded_count=$((_ir_log_bounded_count + 1)) ;;
             *) _ir_log_fail=$((_ir_log_fail + 1)) ;;
         esac
     fi
@@ -284,8 +297,15 @@ module_logs_baseline() {
     _ir_log_index=0
     _ir_log_ok=0
     _ir_log_bounded=0
+    _ir_log_bounded_time=0
+    _ir_log_bounded_bytes=0
+    _ir_log_bounded_count=0
     _ir_log_fail=0
     _ir_log_omitted=0
+    _ir_log_omitted_window=0
+    _ir_log_omitted_time=0
+    _ir_log_omitted_bytes=0
+    _ir_log_omitted_count=0
     _ir_log_source_timeout=$(ir_logs_source_timeout)
     _ir_log_source_limit=$(ir_logs_source_limit)
     _ir_log_now=$(ir_now_epoch)
@@ -348,8 +368,8 @@ module_logs_baseline() {
         fi
         case $_ir_journal_rc in
             0) _ir_journal_status=SUCCESS; _ir_journal_gap=NONE; _ir_log_ok=$((_ir_log_ok + 1)) ;;
-            124) _ir_journal_status=BOUNDED_TIME; _ir_journal_gap=COMMAND_TIMEOUT; _ir_log_bounded=$((_ir_log_bounded + 1)) ;;
-            125) _ir_journal_status=BOUNDED_BYTES; _ir_journal_gap=OUTPUT_LIMIT; _ir_log_bounded=$((_ir_log_bounded + 1)) ;;
+            124) _ir_journal_status=BOUNDED_TIME; _ir_journal_gap=COMMAND_TIMEOUT; _ir_log_bounded=$((_ir_log_bounded + 1)); _ir_log_bounded_time=$((_ir_log_bounded_time + 1)) ;;
+            125) _ir_journal_status=BOUNDED_BYTES; _ir_journal_gap=OUTPUT_LIMIT; _ir_log_bounded=$((_ir_log_bounded + 1)); _ir_log_bounded_bytes=$((_ir_log_bounded_bytes + 1)) ;;
             *) _ir_journal_status=PARTIAL; _ir_journal_gap=COMMAND_FAILED; _ir_log_fail=$((_ir_log_fail + 1)) ;;
         esac
         printf '%s\tJOURNALCTL_RENDERED\tNOT_APPLICABLE\tNOT_APPLICABLE\tNOT_APPLICABLE\tSELECTED_LOOKBACK_WINDOW\t%s\tRENDERED_TEXT\t%s\t%s\t%s\n' \
@@ -375,13 +395,22 @@ module_logs_baseline() {
         ir_set_action_status EMPTY_VALIDATED NO_LOG_SOURCE_PRESENT
     elif [ "$_ir_log_fail" -gt 0 ]; then
         ir_set_action_status PARTIAL SOME_LOG_SOURCES_FAILED
-    elif [ "$_ir_log_bounded" -gt 0 ] || [ "$_ir_log_omitted" -gt 0 ]; then
-        ir_set_action_status BOUNDED_BYTES LOG_ACQUISITION_BOUNDED
+    elif [ $((_ir_log_bounded_time + _ir_log_omitted_time)) -gt 0 ]; then
+        ir_set_action_status BOUNDED_TIME LOG_ACQUISITION_TIME_BOUND
+    elif [ $((_ir_log_bounded_bytes + _ir_log_omitted_bytes)) -gt 0 ]; then
+        ir_set_action_status BOUNDED_BYTES LOG_ACQUISITION_BYTE_BOUND
+    elif [ $((_ir_log_bounded_count + _ir_log_omitted_count)) -gt 0 ]; then
+        ir_set_action_status BOUNDED_COUNT LOG_ACQUISITION_COUNT_BOUND
+    elif [ "$_ir_log_omitted_window" -gt 0 ]; then
+        ir_set_action_status SUCCESS LOG_BASELINE_CAPTURED_POLICY_FILTERED
     else
         ir_set_action_status SUCCESS LOG_BASELINE_CAPTURED
     fi
-    printf 'log_sources=%s complete=%s bounded=%s omitted=%s failures=%s deep_lookback_days=%s\n' \
+    printf 'log_sources=%s complete=%s bounded=%s omitted=%s policy_omitted_window=%s bounded_time=%s bounded_bytes=%s bounded_count=%s failures=%s deep_lookback_days=%s\n' \
         "$_ir_log_index" "$_ir_log_ok" "$_ir_log_bounded" "$_ir_log_omitted" \
+        "$_ir_log_omitted_window" "$((_ir_log_bounded_time + _ir_log_omitted_time))" \
+        "$((_ir_log_bounded_bytes + _ir_log_omitted_bytes))" \
+        "$((_ir_log_bounded_count + _ir_log_omitted_count))" \
         "$_ir_log_fail" "$DEEP_LOOKBACK_DAYS"
     return 0
 }
