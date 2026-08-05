@@ -63,7 +63,10 @@ ir_capture_priority_transaction() {
     if [ "$_ir_cpt_tier" = A ] || [ "$_ir_cpt_ioc" = 1 ]; then
         ir_sample_main_executable "$_ir_cpt_pid" "$_ir_cpt_expected_start" "$_ir_cpt_process_id" "$_ir_cpt_tx" || _ir_sample_rc=$?
     fi
-    ir_sample_high_risk_mappings "$_ir_cpt_pid" "$_ir_cpt_expected_start" "$_ir_cpt_process_id" "$_ir_cpt_tx" "$_ir_cpt_dir/maps.raw" || :
+    ir_sample_high_risk_mappings "$_ir_cpt_pid" "$_ir_cpt_expected_start" "$_ir_cpt_process_id" "$_ir_cpt_tx" "$_ir_cpt_dir/maps.raw" || {
+        _ir_mapping_rc=$?
+        [ "$_ir_sample_rc" -ne 0 ] || _ir_sample_rc=$_ir_mapping_rc
+    }
 
     _ir_cpt_post=$(ir_proc_start_ticks "$_ir_cpt_pid" 2>/dev/null) || _ir_cpt_post=0
     if [ "$_ir_cpt_pre" = "$_ir_cpt_post" ]; then
@@ -75,6 +78,10 @@ ir_capture_priority_transaction() {
         "$_ir_cpt_process_id" "$_ir_cpt_pid" "$_ir_cpt_tx" "$_ir_cpt_pre" "$_ir_cpt_post" \
         "$_ir_cpt_identity" "$_ir_sample_rc" >> "$IR_ROOT/02_host_advisory/priority_transactions.tsv"
     [ "$_ir_cpt_identity" = STABLE ] || return 3
+    [ "${_ir_sample_rc:-0}" -eq 0 ] || {
+        [ "$_ir_sample_rc" -eq 75 ] && return 5
+        return 4
+    }
     return 0
 }
 
@@ -92,6 +99,7 @@ module_priority_process_transactions() {
 
     _ir_tx_count=0
     _ir_tx_changed=0
+    _ir_tx_bounded=0
     _ir_tx_error=0
     while IFS="$IR_TAB" read -r _ir_candidate_id _ir_process_id _ir_pid _ir_start _ir_tier _ir_deleted _ir_temp _ir_memfd _ir_map_deleted _ir_map_memfd _ir_map_rwx _ir_ioc
     do
@@ -107,6 +115,7 @@ module_priority_process_transactions() {
         case $_ir_rc in
             0) ;;
             3) _ir_tx_changed=$((_ir_tx_changed + 1)) ;;
+            5) _ir_tx_bounded=$((_ir_tx_bounded + 1)) ;;
             *) _ir_tx_error=$((_ir_tx_error + 1)) ;;
         esac
         if [ "$_ir_tier" = A ]; then
@@ -115,6 +124,7 @@ module_priority_process_transactions() {
             case $_ir_rc in
                 0) ;;
                 3) _ir_tx_changed=$((_ir_tx_changed + 1)) ;;
+                5) _ir_tx_bounded=$((_ir_tx_bounded + 1)) ;;
                 *) _ir_tx_error=$((_ir_tx_error + 1)) ;;
             esac
         fi
@@ -134,12 +144,14 @@ module_priority_process_transactions() {
         ir_set_action_status PARTIAL SOME_PRIORITY_TRANSACTIONS_FAILED
     elif [ "$_ir_tx_changed" -gt 0 ]; then
         ir_set_action_status CHANGED_DURING_READ PROCESS_IDENTITY_CHANGED
+    elif [ "$_ir_tx_bounded" -gt 0 ]; then
+        ir_set_action_status BOUNDED_BYTES PRIORITY_SAMPLE_BOUNDED
     elif [ "${IR_TRANSACTION_BOUNDED:-0}" -gt 0 ]; then
         ir_set_action_status BOUNDED_COUNT FD_LIMIT_REACHED
     else
         ir_set_action_status SUCCESS PRIORITY_TRANSACTIONS_COMPLETE
     fi
-    printf 'transactions=%s changed=%s errors=%s samples=%s\n' \
-        "$_ir_tx_count" "$_ir_tx_changed" "$_ir_tx_error" "${IR_SAMPLE_COMPLETE_COUNT:-0}"
+    printf 'transactions=%s changed=%s bounded=%s errors=%s samples=%s\n' \
+        "$_ir_tx_count" "$_ir_tx_changed" "$_ir_tx_bounded" "$_ir_tx_error" "${IR_SAMPLE_COMPLETE_COUNT:-0}"
     [ "$_ir_tx_error" -eq 0 ]
 }

@@ -188,6 +188,11 @@ ir_filesystem_discover_candidates() {
                     root=$1; helper=$2; root_id=$3; candidate_dir=$4; index=$5; state=$6; max_count=$7; ir_root=$8; tmp=$9
                     shift 9
                     vartmp=$1; shm=$2; proc=$3; sys=$4; dev=$5; run=$6; home=$7; varlib=$8; varcache=$9
+                    # Volatile executable storage is searched first so a large
+                    # normal set-id baseline cannot consume the candidate cap.
+                    find "$tmp" "$vartmp" "$shm" -xdev -type f \
+                        \( -perm -0100 -o -perm -0010 -o -perm -0001 \) -print0 2>/dev/null | \
+                        xargs -0 -r -n 1 "$helper" "$root_id" EXECUTABLE_IN_TRANSIENT_STORAGE 10 FULL "$candidate_dir" "$index" "$state" "$max_count"
                     find "$root" -xdev \
                         \( -path "$ir_root" -o -path "$ir_root/*" -o \
                            -path "$proc" -o -path "$proc/*" -o \
@@ -196,12 +201,12 @@ ir_filesystem_discover_candidates() {
                            -path "$run" -o -path "$run/*" -o \
                            -path "$home" -o -path "$home/*" -o \
                            -path "$varlib" -o -path "$varlib/*" -o \
-                           -path "$varcache" -o -path "$varcache/*" \) -prune -o \
+                           -path "$varcache" -o -path "$varcache/*" -o \
+                           -path "$tmp" -o -path "$tmp/*" -o \
+                           -path "$vartmp" -o -path "$vartmp/*" -o \
+                           -path "$shm" -o -path "$shm/*" \) -prune -o \
                         -type f \( -perm -4000 -o -perm -2000 \) -print0 | \
-                        xargs -0 -r -n 1 "$helper" "$root_id" SETID_REGULAR_FILE 10 FULL "$candidate_dir" "$index" "$state" "$max_count"
-                    find "$tmp" "$vartmp" "$shm" -xdev -type f \
-                        \( -perm -0100 -o -perm -0010 -o -perm -0001 \) -print0 2>/dev/null | \
-                        xargs -0 -r -n 1 "$helper" "$root_id" EXECUTABLE_IN_TRANSIENT_STORAGE 20 FULL "$candidate_dir" "$index" "$state" "$max_count"
+                        xargs -0 -r -n 1 "$helper" "$root_id" SETID_REGULAR_FILE 80 FULL "$candidate_dir" "$index" "$state" "$max_count"
                 ' sh "$_ir_fdc_mountpoint" "$_ir_fs_candidate_helper" "$_ir_fdc_root_id" \
                 "$IR_ROOT/01_raw/filesystem/candidate_locators" "$_ir_fs_candidate_index" \
                 "$_ir_fdc_state" "$IR_FS_CANDIDATE_COUNT_PER_ROOT" "$IR_ROOT" \

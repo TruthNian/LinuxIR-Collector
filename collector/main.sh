@@ -59,6 +59,84 @@ ir_defaults() {
     OVERRIDE_SAMPLE_BUDGET_BYTES=''
 }
 
+ir_pin_collector_self_image() {
+    _ir_pci_source=${IR_SELF_PATH:-}
+    _ir_pci_dest="$IR_ROOT/99_diagnostics/collector_self_pinned.sh"
+    _ir_pci_tmp="${_ir_pci_dest}.tmp.$$"
+    _ir_pci_pre=$(ir_stat_identity "$_ir_pci_source" 2>/dev/null) || _ir_pci_pre=''
+    if [ -z "$_ir_pci_pre" ] || [ ! -r "$_ir_pci_source" ] || ! command -v dd >/dev/null 2>&1; then
+        IR_CAN_REEXEC_ACTION_WORKER=0
+        printf 'state\tDEGRADED\nreason\tSELF_SOURCE_UNREADABLE_OR_DD_UNAVAILABLE\n' \
+            > "$IR_ROOT/99_diagnostics/self_image.tsv"
+        return 0
+    fi
+    _ir_pci_saved_ifs=$IFS
+    IFS=:
+    set -- $_ir_pci_pre
+    IFS=$_ir_pci_saved_ifs
+    _ir_pci_declared_bytes=${3:-0}
+    ir_is_uint "$_ir_pci_declared_bytes" || _ir_pci_declared_bytes=0
+    _ir_pci_copy_limit=$((_ir_pci_declared_bytes + 4096))
+    if ! ir_run_bounded_command 10 "$_ir_pci_copy_limit" "$_ir_pci_tmp" \
+        "$IR_ROOT/99_diagnostics/self_image.stderr.raw" dd if="$_ir_pci_source" bs=1048576; then
+        rm -f -- "$_ir_pci_tmp" 2>/dev/null || :
+        IR_CAN_REEXEC_ACTION_WORKER=0
+        printf 'state\tDEGRADED\nreason\tSELF_IMAGE_COPY_FAILED\n' \
+            > "$IR_ROOT/99_diagnostics/self_image.tsv"
+        return 0
+    fi
+    _ir_pci_post=$(ir_stat_identity "$_ir_pci_source" 2>/dev/null) || _ir_pci_post=''
+    _ir_pci_src_bytes=$(ir_file_bytes "$_ir_pci_source" 2>/dev/null) || _ir_pci_src_bytes=0
+    _ir_pci_dst_bytes=$(ir_file_bytes "$_ir_pci_tmp" 2>/dev/null) || _ir_pci_dst_bytes=0
+    if [ "$_ir_pci_pre" != "$_ir_pci_post" ] || [ "$_ir_pci_src_bytes" != "$_ir_pci_dst_bytes" ] || \
+       ! mv -- "$_ir_pci_tmp" "$_ir_pci_dest"; then
+        rm -f -- "$_ir_pci_tmp" "$_ir_pci_dest" 2>/dev/null || :
+        IR_CAN_REEXEC_ACTION_WORKER=0
+        printf 'state\tDEGRADED\nreason\tSELF_SOURCE_CHANGED_OR_PIN_COMMIT_FAILED\n' \
+            > "$IR_ROOT/99_diagnostics/self_image.tsv"
+        return 0
+    fi
+    IR_SELF_PATH=$_ir_pci_dest
+    IR_CAN_REEXEC_ACTION_WORKER=1
+    printf 'state\tPINNED\nsource_ref\t%s\nsource_identity\t%s\ndestination_ref\t%s\nbytes\t%s\n' \
+        "$_ir_pci_source" "$_ir_pci_pre" "${_ir_pci_dest#"$IR_ROOT"/}" "$_ir_pci_dst_bytes" \
+        > "$IR_ROOT/99_diagnostics/self_image.tsv"
+}
+
+ir_reset_top_level_internal_state() {
+    IR_ACTION_SEQ=0
+    IR_CURRENT_ACTION=''
+    IR_CURRENT_ACTION_DIR=''
+    IR_ABORTING=0
+    IR_SAMPLE_BYTES_USED=0
+    IR_ACTION_STATUS=''
+    IR_ACTION_DETAIL=NONE
+    IR_ACTION_OUTPUT_COUNT=0
+    IR_ACTION_OUTPUT_BYTES=0
+    IR_PACKAGE_MUTABLE=1
+    IR_GLOBAL_START_EPOCH=0
+    IR_GLOBAL_START_MONO_SEC=0
+    IR_GLOBAL_DEADLINE_MONO_SEC=0
+    IR_ACTION_DEADLINE_MONO_SEC=0
+    IR_ITEM_DEADLINE_MONO_SEC=0
+    IR_MONOTONIC_DEGRADED=0
+    IR_SELF_PATH=$0
+    IR_ACTIVE_ACTION_PID=0
+    IR_ACTIVE_ACTION_START_TICKS=0
+    IR_ACTIVE_ACTION_SESSION_ID=0
+    IR_ACTIVE_ACTION_GROUP=0
+    IR_ACTIVE_ACTION_WATCHDOG_PID=0
+    IR_DISABLE_SETSID=0
+    IR_REQUIREMENT_INDEX_DIR=''
+}
+
+ir_cleanup_runtime_indexes() {
+    if [ -n "${IR_REQUIREMENT_INDEX_DIR:-}" ] && [ -d "$IR_REQUIREMENT_INDEX_DIR" ]; then
+        rm -rf -- "$IR_REQUIREMENT_INDEX_DIR" 2>/dev/null || :
+    fi
+    IR_REQUIREMENT_INDEX_DIR=''
+}
+
 ir_parse_args() {
     _ir_ioc_seq=0
     _ir_arg_tmp_base=${TMPDIR:-/tmp}/linux_ir_v15_args_$$
@@ -147,6 +225,12 @@ ir_validate_args() {
 
 ir_initialize_package() {
     IR_GLOBAL_START_EPOCH=$(ir_now_epoch)
+    IR_GLOBAL_START_MONO_SEC=$(ir_monotonic_sec 2>/dev/null) || { IR_GLOBAL_START_MONO_SEC=0; IR_MONOTONIC_DEGRADED=1; }
+    if [ "$IR_GLOBAL_START_MONO_SEC" -gt 0 ]; then
+        IR_GLOBAL_DEADLINE_MONO_SEC=$((IR_GLOBAL_START_MONO_SEC + GLOBAL_TIMEOUT_SEC))
+    else
+        IR_GLOBAL_DEADLINE_MONO_SEC=0
+    fi
     _ir_stamp=$(date '+%Y%m%d_%H%M%S' 2>/dev/null || printf '%s' "$IR_GLOBAL_START_EPOCH")
     COLLECTION_ID="ir_linux_${ASSET_LABEL}_${_ir_stamp}"
     IR_ROOT="$IR_OUTPUT_PARENT/$COLLECTION_ID"
@@ -174,6 +258,9 @@ ir_initialize_package() {
         "$IR_ROOT/restricted/accounts" \
         "$IR_ROOT/restricted/logs" \
         "$IR_ROOT/99_diagnostics" || ir_die '无法创建证据包目录'
+
+    IR_REQUIREMENT_INDEX_DIR="${TMPDIR:-/tmp}/linux_ir_v15_reqidx_${COLLECTION_ID}_$$"
+    mkdir -p -- "$IR_REQUIREMENT_INDEX_DIR" || IR_REQUIREMENT_INDEX_DIR=''
 
     IR_ACTION_EVENTS="$IR_ROOT/00_case/action_events.tsv"
     IR_ACTION_RUNS="$IR_ROOT/00_case/action_runs.tsv"
@@ -215,10 +302,11 @@ ir_initialize_package() {
     printf 'asset_label\t%s\ncase_id\t%s\nprofile\t%s\nlookback_days\t%s\ndeep_lookback_days\t%s\nsensitive\t%s\nioc_count\t%s\nalert_time_ref\t04_operator_context/alert_time.raw\n' \
         "$ASSET_LABEL" "$CASE_ID" "$PROFILE" "$LOOKBACK_DAYS" "$DEEP_LOOKBACK_DAYS" "$SENSITIVE" "$IR_IOC_COUNT" \
         >> "$IR_ROOT/00_case/invocation.tsv"
-    printf 'key\tvalue\npolicy_id\t%s\nglobal_timeout_sec\t%s\naction_timeout_sec\t%s\nmax_process_count\t%s\nmax_priority_process_count\t%s\nmax_single_sample_bytes\t%s\nsample_budget_bytes\t%s\nraw_budget_bytes\t%s\nexec_mapping_sampling\t%s\nfilesystem_root_timeout_sec\t%s\nmax_file_candidates_per_root\t%s\nmax_file_preserves_per_root\t%s\n' \
+    printf 'key\tvalue\npolicy_id\t%s\nglobal_timeout_sec\t%s\naction_timeout_sec\t%s\nmax_process_count\t%s\nmax_priority_process_count\t%s\nmax_single_sample_bytes\t%s\nsample_budget_bytes\t%s\nsample_item_timeout_sec\t%s\nfile_item_timeout_sec\t%s\nraw_budget_bytes\t%s\nexec_mapping_sampling\t%s\nfilesystem_root_timeout_sec\t%s\nmax_file_candidates_per_root\t%s\nmax_file_preserves_per_root\t%s\n' \
         "$POLICY_ID" "$GLOBAL_TIMEOUT_SEC" "$ACTION_TIMEOUT_SEC" "$MAX_PROCESS_COUNT" \
         "$MAX_PRIORITY_PROCESS_COUNT" "$MAX_SINGLE_SAMPLE_BYTES" "$SAMPLE_BUDGET_BYTES" \
-        "$RAW_BUDGET_BYTES" "$EXEC_MAPPING_SAMPLING" "$FILESYSTEM_ROOT_TIMEOUT_SEC" \
+        "$SAMPLE_ITEM_TIMEOUT_SEC" "$FILE_ITEM_TIMEOUT_SEC" "$RAW_BUDGET_BYTES" \
+        "$EXEC_MAPPING_SAMPLING" "$FILESYSTEM_ROOT_TIMEOUT_SEC" \
         "$MAX_FILE_CANDIDATES_PER_ROOT" "$MAX_FILE_PRESERVES_PER_ROOT" \
         > "$IR_ROOT/00_case/effective_policy.tsv"
     printf 'component_id\tstate\tpath_hex\texpected_sha256\tobserved_sha256\tusage\n' > "$IR_ROOT/00_case/supplied_components.tsv"
@@ -226,6 +314,7 @@ ir_initialize_package() {
 }
 
 ir_main() {
+    ir_reset_top_level_internal_state
     umask 077
     LC_ALL=C
     export LC_ALL
@@ -234,6 +323,7 @@ ir_main() {
     ir_validate_args
     ir_load_policy
     ir_initialize_package
+    ir_pin_collector_self_image
     trap 'ir_abort_handler HUP' HUP
     trap 'ir_abort_handler INT' INT
     trap 'ir_abort_handler TERM' TERM
@@ -251,6 +341,10 @@ ir_main() {
     IR_PRESERVATION_BOUNDED_COUNT=0
     IR_PRESERVATION_INCOMPLETE_COUNT=0
     IR_EVIDENCE_GAP_COUNT=0
+    IR_TRANSACTION_BOUNDED=0
+    IR_GLOBAL_FD_BOUNDED=0
+    IR_NETNS_BOUNDED=0
+    IR_CANDIDATE_BOUNDED=0
 
     ir_run_action precheck_identity PRECHECK blocking module_precheck_identity
     ir_run_action precheck_capabilities PRECHECK core-gap module_precheck_capabilities
@@ -281,6 +375,7 @@ ir_main() {
         ir_log "包内 manifest: $IR_ROOT/SHA256SUMS"
         ir_log "请在工作站使用可信分析器 verify 该目录"
         ir_log "Collector exit code: 20 (DIRECTORY_ONLY_UNSEALED)"
+        ir_cleanup_runtime_indexes
         return 20
     fi
 
@@ -290,12 +385,20 @@ ir_main() {
         ir_log "SHA-256: $IR_ARCHIVE_HASH_PATH"
         ir_log "Pre-seal disposition: $DISPOSITION"
         ir_log "Collector exit code: $IR_FINAL_EXIT_CODE"
-        return "$IR_FINAL_EXIT_CODE"
+        _ir_main_final_rc=$IR_FINAL_EXIT_CODE
+        ir_cleanup_runtime_indexes
+        return "$_ir_main_final_rc"
     fi
     ir_warn "归档失败；目录证据和内部 manifest 仍保留在 $IR_ROOT"
+    ir_cleanup_runtime_indexes
     return 20
 }
 
-ir_main "$@"
+if [ "${IR_INTERNAL_ACTION_WORKER:-0}" = 1 ] && [ "${1:-}" = --ir-internal-action-worker ]; then
+    shift
+    ir_internal_action_worker "$@"
+    exit $?
+fi
 
+ir_main "$@"
 exit $?

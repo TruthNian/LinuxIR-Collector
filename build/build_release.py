@@ -9,7 +9,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "dist" / "collect_linux_ir_universal_v15_acquisition_candidate.sh"
-FIELD_COPY = ROOT.parent / "collect_linux_ir_universal_v15_acquisition_candidate.sh"
 MANIFEST = ROOT / "dist" / "release_manifest.json"
 ORDER = [
     "collector/core/common.sh",
@@ -51,6 +50,7 @@ def main() -> int:
         f"# release_id={release['release_id']} schema={release['schema_version']}\n",
         f"IR_RELEASE_ID='{release['release_id']}'\n",
         f"IR_SCHEMA_VERSION='{release['schema_version']}'\n",
+        "IR_CAN_REEXEC_ACTION_WORKER='1'\n",
     ]
     for relative in ORDER:
         path = ROOT / relative
@@ -63,10 +63,8 @@ def main() -> int:
     payload = "".join(body).encode("utf-8")
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
     OUTPUT.write_bytes(payload)
-    FIELD_COPY.write_bytes(payload)
     try:
         os.chmod(OUTPUT, 0o755)
-        os.chmod(FIELD_COPY, 0o755)
     except OSError:
         pass
     manifest = {

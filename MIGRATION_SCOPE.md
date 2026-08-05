@@ -22,4 +22,4 @@ Excluded by design:
 
 Evidence is linked by case ID, archive SHA-256, and an external controlled-storage reference. It is not stored in this repository.
 
-This repository was created from the `linux_ir_v15` working tree on 2026-08-05. The source tree still contains historical v15.0 artifacts; those are tracked as migration findings and must be cleaned before a stable release.
+This repository was created from the `linux_ir_v15` working tree on 2026-08-05. Historical duplicated policy files and stale analyzer/release constants were removed in v15.2 so `RELEASE` is the single version authority.

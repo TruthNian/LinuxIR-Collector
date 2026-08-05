@@ -11,6 +11,23 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class ReleaseContractTests(unittest.TestCase):
+    def test_release_metadata_has_one_authority(self) -> None:
+        release = dict(
+            line.split("=", 1)
+            for line in (ROOT / "RELEASE").read_text(encoding="utf-8").splitlines()
+            if line and not line.startswith("#")
+        )
+        schema = json.loads((ROOT / "schemas/schema_manifest.json").read_text(encoding="utf-8"))
+        analyzer_init = (ROOT / "analyzer/irv15/__init__.py").read_text(encoding="utf-8")
+        policy = (ROOT / "collector/core/policy.sh").read_text(encoding="utf-8")
+        self.assertEqual(schema["release_id"], release["release_id"])
+        self.assertEqual(schema["schema_version"], release["schema_version"])
+        self.assertIn(f'RELEASE_ID = "{release["release_id"]}"', analyzer_init)
+        self.assertIn(f'quick-v{release["collector_api"]}', policy)
+        self.assertIn(f'standard-v{release["collector_api"]}', policy)
+        self.assertIn(f'extended-v{release["collector_api"]}', policy)
+        self.assertEqual(list((ROOT / "collector/policies").glob("*.env")), [])
+
     def test_action_contracts_exactly_match_collector_actions(self) -> None:
         main_source = (ROOT / "collector" / "main.sh").read_text(encoding="utf-8")
         actual = set(re.findall(r"^\s*ir_run_action\s+([A-Za-z0-9._-]+)\s+", main_source, re.MULTILINE))
@@ -24,9 +41,6 @@ class ReleaseContractTests(unittest.TestCase):
         payload = collector.read_bytes()
         self.assertEqual(hashlib.sha256(payload).hexdigest(), manifest["collector"]["sha256"])
         self.assertEqual(len(payload), manifest["collector"]["bytes"])
-        field_copy = ROOT.parent / manifest["collector"]["path"]
-        self.assertTrue(field_copy.is_file())
-        self.assertEqual(field_copy.read_bytes(), payload)
 
     def test_collector_logic_has_no_case_specific_ioc(self) -> None:
         text = "\n".join(
@@ -75,6 +89,18 @@ class ReleaseContractTests(unittest.TestCase):
             filesystem,
         )
         self.assertIn("printf '%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n'", filesystem)
+
+    def test_action_reexec_uses_startup_pinned_private_image(self) -> None:
+        main_source = (ROOT / "collector" / "main.sh").read_text(encoding="utf-8")
+        runner = (ROOT / "collector" / "core" / "action_runner.sh").read_text(encoding="utf-8")
+        self.assertIn("ir_pin_collector_self_image", main_source)
+        self.assertIn("collector_self_pinned.sh", main_source)
+        self.assertLess(
+            main_source.index("ir_pin_collector_self_image\n"),
+            main_source.index("ir_run_action precheck_identity"),
+        )
+        self.assertIn('setsid sh "$IR_SELF_PATH"', runner)
+        self.assertIn("WORKER_READY_TIMEOUT", runner)
 
 
 if __name__ == "__main__":

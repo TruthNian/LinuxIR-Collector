@@ -1,30 +1,30 @@
 {
-  "release_id": "linux-ir-v15.1.0-dev.2",
-  "schema_version": "15.1",
+  "release_id": "linux-ir-v15.2.0-dev.1",
+  "schema_version": "15.2",
   "collector": {
     "path": "collect_linux_ir_universal_v15_acquisition_candidate.sh",
-    "sha256": "0f6a9e082fe7b93a52ca766e65402f16d7d031c4b034b0a4457bb7efb40bb216",
-    "bytes": 211956,
+    "sha256": "b53cce627b267106b1daefc3663584cfec4ab8f777610e98c20c89f16e2b89c2",
+    "bytes": 275269,
     "source_order": [
       {
         "path": "collector/core/common.sh",
-        "sha256": "6786c5d0fdaed0fb2139906660e24d00eb32bda337f3ce3389e23241b1a41cf4",
-        "bytes": 8915
+        "sha256": "0a95a0ab326608686e964ea98860f00c1ec70d8e087d736151e221345b102100",
+        "bytes": 22799
       },
       {
         "path": "collector/core/policy.sh",
-        "sha256": "0af0dba6c730f7db8f6ff676bccbb8d714f673471f80bc89839443ad930d53f0",
-        "bytes": 3956
+        "sha256": "525d629c58b519f10c75c156391ffad197619cc1d6475f608220d1d4c6609daa",
+        "bytes": 4186
       },
       {
         "path": "collector/core/budget.sh",
-        "sha256": "e12bdde669d956a3c7f081af2694483e6876aaacb0c131589efe2c2248bd0131",
-        "bytes": 7363
+        "sha256": "85e4c9b71ff337e7e0f7e64a02778120cef2da9b6224795e609d5026c23ee08e",
+        "bytes": 12212
       },
       {
         "path": "collector/core/action_runner.sh",
-        "sha256": "f59c5054a2a0f54c2b9fc5f25d3f47f26ee839f4bfc45119349619279c142b1d",
-        "bytes": 4620
+        "sha256": "07ca77b622efc991fb6ee4977564d0e3a8074086a47bba277e1de9c836da59b6",
+        "bytes": 26405
       },
       {
         "path": "collector/core/status.sh",
@@ -48,13 +48,13 @@
       },
       {
         "path": "collector/modules/samples.sh",
-        "sha256": "f8208d1d27394d679f7783786cb6107faeed89f6dd6ca32eff0d22c7229021b3",
-        "bytes": 20213
+        "sha256": "29420a0dbe8cd2af32e52f3cf22e9fe187252fcc2e9cd8db45e2a8c06f049ed6",
+        "bytes": 30809
       },
       {
         "path": "collector/modules/transactions.sh",
-        "sha256": "2346cfad807e0906b7ffc75ac2d8c708622d2f96b7013cb42f2df76aaeca5a36",
-        "bytes": 6933
+        "sha256": "7ae4082d975e156d96a7168b0917bb065a396c210d3504138d1d832b8dd1dfdb",
+        "bytes": 7423
       },
       {
         "path": "collector/modules/kernel.sh",
@@ -78,13 +78,13 @@
       },
       {
         "path": "collector/modules/filesystem.sh",
-        "sha256": "76f74913e6e85bdcf57b334d6fc47746c53f5334dfa89cf6010c5ef29f46c5f8",
-        "bytes": 23312
+        "sha256": "9667e44bfe1708e6e22e7d2975dab7a322983613cffa04ad77fe7a4dcac1912f",
+        "bytes": 23665
       },
       {
         "path": "collector/modules/file_preservation.sh",
-        "sha256": "1cd01f4fbf7ae12f8425cd4d375f01b25459baf8078b4901504a8496c4da9dcf",
-        "bytes": 11252
+        "sha256": "cff7dfaea7ab90ca1136c62de35c0df32d3b8ddbcbbec4072af30da0ab7e10ea",
+        "bytes": 18064
       },
       {
         "path": "collector/modules/containers.sh",
@@ -93,13 +93,13 @@
       },
       {
         "path": "collector/modules/finalize.sh",
-        "sha256": "9de7b841d286f9cd95fc829f30b6b1719ff339bf4e6ee461f877120f157eae82",
-        "bytes": 20379
+        "sha256": "d1883fe5945683e3b9ca5b94859df743c5a68d0201c4b14d261d5fe89dbfa8de",
+        "bytes": 20420
       },
       {
         "path": "collector/main.sh",
-        "sha256": "7e53e8cc3d913c9467a1e996b16476bc1b463d4a83dae0aba72c448a2d2d872a",
-        "bytes": 15598
+        "sha256": "e73a1b72b0570b5d3b2b1b2da8338649504f7e6fee298f6b31d1ccc4ac6862e0",
+        "bytes": 19839
       }
     ]
   },

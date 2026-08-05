@@ -24,7 +24,8 @@ ir_write_embedded_schema() {
     "preservation_requirements": "1.0",
     "preservation_results": "1.0",
     "evidence_gaps": "1.0",
-    "coverage_roots": "1.0"
+    "coverage_roots": "1.0",
+    "file_preservation_schedule": "1.0"
   },
   "analyzer_compatibility": {"minimum": "15.0", "maximum_major": 15}
 }

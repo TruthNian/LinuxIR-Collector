@@ -1,6 +1,6 @@
-release_id=linux-ir-v15.1.0-dev.2
-schema_version=15.1
-collector_api=15.1
-analyzer_api=15.1
+release_id=linux-ir-v15.2.0-dev.1
+schema_version=15.2
+collector_api=15.2
+analyzer_api=15.2
 build_epoch_policy=SOURCE_DATE_EPOCH_or_zero
 stability=candidate

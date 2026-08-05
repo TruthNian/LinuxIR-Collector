@@ -3,7 +3,7 @@
 ir_load_policy() {
     case $PROFILE in
         quick)
-            POLICY_ID=quick-v15.1
+            POLICY_ID=quick-v15.2
             GLOBAL_TIMEOUT_SEC=900
             ACTION_TIMEOUT_SEC=120
             MAX_PROCESS_COUNT=32768
@@ -14,6 +14,8 @@ ir_load_policy() {
             MAX_MAPPING_SAMPLES_PER_PROCESS=8
             MAX_SINGLE_SAMPLE_BYTES=268435456
             SAMPLE_BUDGET_BYTES=536870912
+            SAMPLE_ITEM_TIMEOUT_SEC=45
+            FILE_ITEM_TIMEOUT_SEC=15
             RAW_BUDGET_BYTES=1073741824
             FINALIZE_RESERVE_BYTES=268435456
             MAX_CONFIG_FILE_BYTES=4194304
@@ -29,7 +31,7 @@ ir_load_policy() {
             NATIVE_JOURNAL_BUDGET_BYTES=134217728
             ;;
         standard)
-            POLICY_ID=standard-v15.1
+            POLICY_ID=standard-v15.2
             GLOBAL_TIMEOUT_SEC=3600
             ACTION_TIMEOUT_SEC=300
             MAX_PROCESS_COUNT=65536
@@ -40,6 +42,8 @@ ir_load_policy() {
             MAX_MAPPING_SAMPLES_PER_PROCESS=32
             MAX_SINGLE_SAMPLE_BYTES=1073741824
             SAMPLE_BUDGET_BYTES=4294967296
+            SAMPLE_ITEM_TIMEOUT_SEC=120
+            FILE_ITEM_TIMEOUT_SEC=45
             RAW_BUDGET_BYTES=8589934592
             FINALIZE_RESERVE_BYTES=1073741824
             MAX_CONFIG_FILE_BYTES=16777216
@@ -55,7 +59,7 @@ ir_load_policy() {
             NATIVE_JOURNAL_BUDGET_BYTES=1073741824
             ;;
         extended)
-            POLICY_ID=extended-v15.1
+            POLICY_ID=extended-v15.2
             GLOBAL_TIMEOUT_SEC=10800
             ACTION_TIMEOUT_SEC=900
             MAX_PROCESS_COUNT=131072
@@ -66,6 +70,8 @@ ir_load_policy() {
             MAX_MAPPING_SAMPLES_PER_PROCESS=128
             MAX_SINGLE_SAMPLE_BYTES=4294967296
             SAMPLE_BUDGET_BYTES=17179869184
+            SAMPLE_ITEM_TIMEOUT_SEC=300
+            FILE_ITEM_TIMEOUT_SEC=90
             RAW_BUDGET_BYTES=34359738368
             FINALIZE_RESERVE_BYTES=2147483648
             MAX_CONFIG_FILE_BYTES=67108864

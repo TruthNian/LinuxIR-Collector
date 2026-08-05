@@ -1,7 +1,7 @@
 {
   "schema_id": "linux-ir-evidence",
-  "schema_version": "15.1",
-  "release_id": "linux-ir-v15.1.0-dev.2",
+  "schema_version": "15.2",
+  "release_id": "linux-ir-v15.2.0-dev.1",
   "object_id_algorithms": {
     "collection_id": "collection-id-v1",
     "process_id": "boot-id+pid+start-ticks-v1",
@@ -22,7 +22,8 @@
     "coverage_roots": "1.0",
     "preservation_requirements": "1.0",
     "preservation_results": "1.0",
-    "evidence_gaps": "1.0"
+    "evidence_gaps": "1.0",
+    "file_preservation_schedule": "1.0"
   },
   "analyzer_compatibility": {
     "minimum": "15.0",
