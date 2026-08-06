@@ -14,6 +14,12 @@ release status are defined by [`RELEASE`](RELEASE) and
 [`dist/release_manifest.json`](dist/release_manifest.json). The single-file
 script in `dist` is a deployment artifact and must not be edited manually.
 
+The formal development plan is in
+[`DEVELOPMENT_PLAN.zh-CN.md`](DEVELOPMENT_PLAN.zh-CN.md). Version `0.1.3`
+remains the stable baseline; future releases must be triggered by reproducible
+acquisition gaps, with priority on reducing dependence on the target host shell
+and userland tools rather than expanding automated analysis.
+
 ## 1. Scope and safety boundaries
 
 This tool is intended for authorized live incident-response collection from

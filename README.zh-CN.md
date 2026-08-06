@@ -6,6 +6,8 @@ Linux IR Collector 是一个“采集优先”的 Linux 失陷主机应急取证
 
 当前产品版本、schema/API 版本、现场脚本文件名和发布状态以 [`RELEASE`](RELEASE) 与 [`dist/release_manifest.json`](dist/release_manifest.json) 为准。`dist` 中的单文件脚本是现场部署产物，不能手工修改。
 
+正式开发计划见 [`DEVELOPMENT_PLAN.zh-CN.md`](DEVELOPMENT_PLAN.zh-CN.md)。计划以 `0.1.3` 为稳定基线，后续版本只由可复现的采集缺口触发，优先降低对目标机 shell 和用户态工具的依赖，不把自动分析作为当前阶段的核心目标。
+
 ## 1. 适用范围与安全边界
 
 本工具适合对已获授权的 Linux 主机进行在线应急采集，重点覆盖：
