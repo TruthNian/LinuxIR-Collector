@@ -1,11 +1,14 @@
 # Versioning and reproducibility
 
-Current development line:
+Current stable line:
 
-- product release ID: `linux-ir-v0.1.3-dev.1`;
-- stability: `development`;
+- product release ID: `linux-ir-v0.1.3`;
+- stability: `stable`;
 - evidence schema, collector API and analyzer API: `15.3`;
-- branch: `develop/0.1.3`.
+- branch/tag: `main` / `v0.1.3`.
+
+The next development changes must start from `main` and use a new development
+release ID rather than changing the bytes referred to by `v0.1.3`.
 
 Stable baseline:
 

@@ -190,6 +190,7 @@ fch_cached_package() {
     FCH_CACHED_STATUS=''
     FCH_CACHED_HEX=''
     FCH_CACHED_LEN=0
+    fch_cached_rejected=0
     [ -r "$provenance_roots" ] || return 1
     fch_source_hex=$1
     [ "$fch_source_hex" != UNAVAILABLE ] || return 1
@@ -199,16 +200,34 @@ fch_cached_package() {
         case $fch_source_hex in
             "$fch_hex"|"$fch_hex"2f*)
                 fch_len=${#fch_hex}
-                if [ "$fch_len" -ge "$FCH_CACHED_LEN" ]; then
-                    FCH_CACHED_ID=$fch_id
-                    FCH_CACHED_STATUS=$fch_status
-                    FCH_CACHED_HEX=$fch_hex
-                    FCH_CACHED_LEN=$fch_len
+                if [ "$fch_status" = VERIFIED ]; then
+                    fch_cached_identity=${fch_rest##*"$fch_tab"}
+                    fch_cached_root=''
+                    [ -r "$provenance_locator_dir/${fch_id}.path.raw" ] && IFS= read -r fch_cached_root < "$provenance_locator_dir/${fch_id}.path.raw" || :
+                    fch_current_identity=''
+                    [ -n "$fch_cached_root" ] && fch_current_identity=$(fch_root_identity "$fch_cached_root" 2>/dev/null) || :
+                    if [ -n "$fch_cached_identity" ] && [ "$fch_current_identity" = "$fch_cached_identity" ]; then
+                        if [ "$fch_len" -ge "$FCH_CACHED_LEN" ]; then
+                            FCH_CACHED_ID=$fch_id
+                            FCH_CACHED_STATUS=VERIFIED
+                            FCH_CACHED_HEX=$fch_hex
+                            FCH_CACHED_LEN=$fch_len
+                        fi
+                    else
+                        fch_cached_rejected=1
+                    fi
+                else
+                    fch_cached_rejected=1
                 fi
                 ;;
         esac
     done < "$provenance_roots"
-    [ -n "$FCH_CACHED_ID" ]
+    [ -n "$FCH_CACHED_ID" ] && return 0
+    if [ "$fch_cached_rejected" -eq 1 ]; then
+        FCH_CACHED_STATUS=REJECTED
+        return 0
+    fi
+    return 1
 }
 fch_register_package() {
     fch_pkg=$1
@@ -216,19 +235,45 @@ fch_register_package() {
     fch_reason=$3
     fch_hex=$(fch_hex "$fch_pkg" 2>/dev/null) || return 1
     [ -n "$fch_hex" ] || return 1
+    # The root path identity is the stable registration key.  Using it rather
+    # than a mutable counter prevents a failed state-file update from causing
+    # a later registration to overwrite an earlier locator.
+    fch_id="prior_${fch_hex}"
+    fch_locator="$provenance_locator_dir/${fch_id}.path.raw"
+    fch_locator_tmp="${fch_locator}.tmp.$$"
+    if ! printf '%s' "$fch_pkg" > "$fch_locator_tmp" 2>/dev/null || ! mv -- "$fch_locator_tmp" "$fch_locator" 2>/dev/null; then
+        rm -f -- "$fch_locator_tmp" 2>/dev/null || :
+        return 1
+    fi
+    fch_locator_ref="01_raw/filesystem/prior_evidence_locators/${fch_id}.path.raw"
+    fch_row=$(printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+        "$fch_id" "$root_id" "$fch_hex" "$fch_locator_ref" "$fch_status" "$fch_reason" \
+        "${FCH_PACKAGE_RELEASE-UNKNOWN}" "${FCH_PACKAGE_SCHEMA-UNKNOWN}" "${FCH_PACKAGE_COLLECTOR-UNKNOWN}" \
+        "${FCH_PACKAGE_POST-UNKNOWN}") || {
+        rm -f -- "$fch_locator" 2>/dev/null || :
+        return 1
+    }
+    fch_ledger_tmp="${provenance_roots}.tmp.$$"
+    if ! cat "$provenance_roots" > "$fch_ledger_tmp" 2>/dev/null || \
+       ! printf '%s\n' "$fch_row" >> "$fch_ledger_tmp" 2>/dev/null; then
+        rm -f -- "$fch_ledger_tmp" "$fch_locator" 2>/dev/null || :
+        return 1
+    fi
+    if ! mv -- "$fch_ledger_tmp" "$provenance_roots" 2>/dev/null; then
+        rm -f -- "$fch_ledger_tmp" "$fch_locator" 2>/dev/null || :
+        return 1
+    fi
+    # This counter is diagnostic only; the ledger and locator above are the
+    # authoritative registration.  A failure here must not turn a recorded
+    # decision into an un-audited suppression.
     fch_next=0
     [ -r "$provenance_state" ] && IFS=' ' read -r fch_next < "$provenance_state" || :
     case $fch_next in ''|*[!0-9]*) fch_next=0 ;; esac
     fch_next=$((fch_next + 1))
-    fch_id=$(printf 'prior_%08d' "$fch_next")
-    fch_locator="$provenance_locator_dir/${fch_id}.path.raw"
-    printf '%s' "$fch_pkg" > "$fch_locator" 2>/dev/null || return 1
-    fch_locator_ref="01_raw/filesystem/prior_evidence_locators/${fch_id}.path.raw"
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-        "$fch_id" "$root_id" "$fch_hex" "$fch_locator_ref" "$fch_status" "$fch_reason" \
-        "${FCH_PACKAGE_RELEASE-UNKNOWN}" "${FCH_PACKAGE_SCHEMA-UNKNOWN}" "${FCH_PACKAGE_COLLECTOR-UNKNOWN}" \
-        "${FCH_PACKAGE_PRE-UNKNOWN}:${FCH_PACKAGE_POST-UNKNOWN}" >> "$provenance_roots" || return 1
-    printf '%s\n' "$fch_next" > "${provenance_state}.tmp.$$" && mv -- "${provenance_state}.tmp.$$" "$provenance_state"
+    printf '%s\n' "$fch_next" > "${provenance_state}.tmp.$$" 2>/dev/null && \
+        mv -- "${provenance_state}.tmp.$$" "$provenance_state" 2>/dev/null || \
+        rm -f -- "${provenance_state}.tmp.$$" 2>/dev/null || :
+    return 0
 }
 fch_find_package() {
     fch_source=$1
@@ -248,9 +293,12 @@ fch_find_package() {
             FCH_PACKAGE_SCHEMA=UNKNOWN
             FCH_PACKAGE_COLLECTOR=UNKNOWN
             if fch_validate_package "$fch_parent"; then
-                fch_register_package "$fch_parent" VERIFIED "$FCH_PACKAGE_REASON" || :
-                FCH_PACKAGE_STATUS=VERIFIED
-                return 0
+                if fch_register_package "$fch_parent" VERIFIED "$FCH_PACKAGE_REASON"; then
+                    FCH_PACKAGE_STATUS=VERIFIED
+                    return 0
+                fi
+                FCH_PACKAGE_STATUS=REGISTRATION_FAILED
+                return 1
             else
                 fch_register_package "$fch_parent" REJECTED "${fch_reason-UNVERIFIED_STRUCTURE}" || :
             fi
@@ -281,8 +329,12 @@ fch_process() {
      case $suppressed in ''|*[!0-9]*) suppressed=0 ;; esac
      suppressed=$((suppressed + 1))
      tmp="${root_state}.tmp.$$"
-     printf '%s %s %s\n' "$count" "$omitted" "$suppressed" > "$tmp" && mv -- "$tmp" "$root_state"
-     return 0
+     if printf '%s %s %s\n' "$count" "$omitted" "$suppressed" > "$tmp" 2>/dev/null && mv -- "$tmp" "$root_state" 2>/dev/null; then
+         return 0
+     fi
+     rm -f -- "$tmp" 2>/dev/null || :
+     # If the suppression audit cannot be committed, fail open and continue
+     # through ordinary candidate discovery for this path.
  fi
 if [ "$fch_current_reason" = TRANSIENT_CONTENT_PROBE ]; then
     command -v dd >/dev/null 2>&1 || return 0

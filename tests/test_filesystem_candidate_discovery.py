@@ -230,6 +230,55 @@ ir_filesystem_discover_candidates fs_prior TRANSIENT {shlex.quote(str(transient)
             roots = (ir_root / "99_diagnostics/prior_evidence_roots.tsv").read_text(encoding="utf-8")
             self.assertIn("\tREJECTED\t", roots)
 
+    def test_verified_package_identity_change_fails_open_and_ledger_rows_are_well_formed(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            transient = base / "transient"
+            transient.mkdir()
+            package_one = self._write_prior_package(transient)
+            package_two = transient / "second evidence"
+            shutil.copytree(package_one, package_two)
+            sample_one = package_one / "03_samples/sha256/prior.bin"
+            sample_two = package_two / "03_samples/sha256/prior.bin"
+            ir_root = base / "case"
+            script = f'''
+set -eu
+. {shlex.quote(str(ROOT / "collector/core/common.sh"))}
+. {shlex.quote(str(ROOT / "collector/core/budget.sh"))}
+. {shlex.quote(str(ROOT / "collector/modules/filesystem.sh"))}
+IR_ROOT={shlex.quote(str(ir_root))}
+IR_CURRENT_ACTION_DIR="$IR_ROOT/action"
+mkdir -p "$IR_CURRENT_ACTION_DIR" "$IR_ROOT/01_raw/filesystem/candidate_locators" "$IR_ROOT/99_diagnostics"
+: > "$IR_CURRENT_ACTION_DIR/artifact_refs.txt"
+IR_FS_CANDIDATE_TIMEOUT=10
+IR_FS_CANDIDATE_BYTES=10485760
+IR_FS_CANDIDATE_COUNT_PER_ROOT=64
+ACTION_TIMEOUT_SEC=10
+IR_ACTION_DEADLINE_MONO_SEC=$(( $(ir_monotonic_sec) + 10 ))
+IR_GLOBAL_DEADLINE_MONO_SEC=$(( $(ir_monotonic_sec) + 10 ))
+_ir_fs_candidate_helper="$IR_ROOT/99_diagnostics/filesystem_candidate_helper.sh"
+ir_write_filesystem_candidate_helper "$_ir_fs_candidate_helper"
+_ir_fs_candidate_index="$IR_ROOT/01_raw/filesystem/file_candidates.tsv"
+printf 'candidate_id\troot_id\towner_id\treason\tpriority\tpath_hex\tlocator_raw_ref\trequested_level\n' > "$_ir_fs_candidate_index"
+mkdir -p "$IR_ROOT/01_raw/filesystem/prior_evidence_locators"
+printf '0\n' > "$IR_ROOT/99_diagnostics/prior_evidence_state.raw"
+printf 'container_id\tmount_root_id\troot_path_hex\tlocator_raw_ref\tstatus\treason\trelease_id\tschema_version\tcollector_sha256\troot_identity\n' > "$IR_ROOT/99_diagnostics/prior_evidence_roots.tsv"
+ir_write_filesystem_candidate_helper "$_ir_fs_candidate_helper"
+"$_ir_fs_candidate_helper" fs_prior TRANSIENT_CONTENT_PROBE 20 FULL "$IR_ROOT/01_raw/filesystem/candidate_locators" "$_ir_fs_candidate_index" "$IR_ROOT/state.raw" 64 "$IR_ROOT/99_diagnostics/prior_evidence_roots.tsv" "$IR_ROOT/01_raw/filesystem/prior_evidence_locators" "$IR_ROOT/99_diagnostics/prior_evidence_state.raw" "$IR_ROOT/runtime" "{shlex.quote(str(transient))}" "$IR_ROOT" {shlex.quote(str(sample_one))}
+printf 'changed\n' > {shlex.quote(str(package_one / 'changed.bin'))}
+"$_ir_fs_candidate_helper" fs_prior TRANSIENT_CONTENT_PROBE 20 FULL "$IR_ROOT/01_raw/filesystem/candidate_locators" "$_ir_fs_candidate_index" "$IR_ROOT/state.raw" 64 "$IR_ROOT/99_diagnostics/prior_evidence_roots.tsv" "$IR_ROOT/01_raw/filesystem/prior_evidence_locators" "$IR_ROOT/99_diagnostics/prior_evidence_state.raw" "$IR_ROOT/runtime" "{shlex.quote(str(transient))}" "$IR_ROOT" {shlex.quote(str(sample_two))}
+"$_ir_fs_candidate_helper" fs_prior TRANSIENT_CONTENT_PROBE 20 FULL "$IR_ROOT/01_raw/filesystem/candidate_locators" "$_ir_fs_candidate_index" "$IR_ROOT/state.raw" 64 "$IR_ROOT/99_diagnostics/prior_evidence_roots.tsv" "$IR_ROOT/01_raw/filesystem/prior_evidence_locators" "$IR_ROOT/99_diagnostics/prior_evidence_state.raw" "$IR_ROOT/runtime" "{shlex.quote(str(transient))}" "$IR_ROOT" {shlex.quote(str(sample_one))}
+'''
+            result = subprocess.run(
+                ["/bin/sh", "-c", script], text=True, capture_output=True, timeout=30, check=False
+            )
+            self.assertEqual(result.returncode, 0, result.stderr + "\n" + result.stdout)
+            locators = [path.read_text(encoding="utf-8") for path in (ir_root / "01_raw/filesystem/candidate_locators").glob("*.path.raw")]
+            self.assertIn(str(sample_one), locators)
+            roots = (ir_root / "99_diagnostics/prior_evidence_roots.tsv").read_text(encoding="utf-8").splitlines()
+            self.assertGreaterEqual(len(roots), 3)
+            self.assertTrue(all(len(line.split("\t")) == 10 for line in roots[1:]))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,8 +1,8 @@
 # Changelog
 
-## 0.1.3-dev.1 - 2026-08-06
+## 0.1.3 - 2026-08-06
 
-Development baseline for portable, acquisition-first Linux incident response.
+Stable acquisition-first release for portable Linux incident response.
 
 - Added provider-aware strong/weak/locator-only file identity with no-`stat` fallbacks.
 - Preserved process executables, logs, persistence files and samples on BusyBox-class systems.
@@ -24,8 +24,11 @@ Development baseline for portable, acquisition-first Linux incident response.
 - Deprecated `--no-host-advisory` as a non-reducing compatibility flag; it can no longer hide actual advisory state or suppress evidence acquisition.
 - Normalized CRLF IOC lists for matching while retaining the operator-supplied file byte-for-byte.
 - Prevented repeat collections from recursively re-preserving complete prior LinuxIR evidence packages: a directory-independent control-plane, manifest, file-set, owner and identity check records verified derived roots and fails open for forged or changed packages.
+- Made historical-evidence suppression fail open when provenance registration or suppression-state publication cannot be committed; a package is suppressible only after an auditable ledger decision exists.
 - Batched filesystem candidate helper arguments to reduce process-launch overhead on large transient trees while preserving NUL-safe path handling and per-root quotas.
 - Validated on openEuler 22.03 and Buildroot 2019.02 / BusyBox 1.29.3.
+
+Product release `0.1.3` retains evidence schema and collector/analyzer API version `15.3`.
 
 ## 0.1.2 - 2026-08-05
 
