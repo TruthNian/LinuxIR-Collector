@@ -1,125 +1,194 @@
-# Linux IR Collector 使用手册
+# Linux IR Collector User Guide
 
-Linux IR Collector 是一个“采集优先”的 Linux 失陷主机应急取证工具。现场脚本负责在明确的时间、数量和字节边界内保存事实证据，可信工作站上的离线分析器负责验证证据包、重建基础数据模型并报告证据质量。它不会仅凭一条 IOC 或一次扫描直接判定“是否中毒”。
+> Linux IR Collector is a collection-first incident-response and forensic
+> acquisition tool for compromised Linux hosts. Its on-host script preserves
+> factual evidence within explicit time, count, and byte boundaries; the offline
+> analyzer on a trusted workstation validates the evidence package, rebuilds a
+> baseline data model, and reports evidence quality. It does not declare a host
+> compromised or clean solely from one IOC or one scan.
 
-当前产品版本、schema/API 版本、现场脚本文件名和发布状态以 [`RELEASE`](RELEASE) 与 [`dist/release_manifest.json`](dist/release_manifest.json) 为准。`dist` 中的单文件脚本是现场部署产物，不能手工修改。
+**Language:** **English** | [简体中文](README.zh-CN.md)
 
-## 1. 适用范围与安全边界
+The current product version, schema/API versions, on-host script filename, and
+release status are defined by [`RELEASE`](RELEASE) and
+[`dist/release_manifest.json`](dist/release_manifest.json). The single-file
+script in `dist` is a deployment artifact and must not be edited manually.
 
-本工具适合对已获授权的 Linux 主机进行在线应急采集，重点覆盖：
+## 1. Scope and safety boundaries
 
-- 运行中进程、主执行文件、可执行映射、文件描述符、socket 与 network namespace；
-- 当前网络状态、路由、邻居、DNS/hosts 和内核网络表；
-- 账号、SSH、PAM、sudo、用户 home、命令历史和用户级持久化；
-- systemd、cron、init、profile、udev、tmpfiles、内核模块加载、`ld.so.preload` 等系统持久化位置；
-- 安全、认证、审计、系统、内核、计划任务、包管理、云初始化及 native journal 日志；
-- 挂载点清单、系统盘与 home 元数据、大数据盘的浅层元数据和结构性高风险文件候选；
-- Docker、Podman、containerd/`ctr` 等容器运行时的只读基线；
-- deleted executable、memfd、临时目录执行文件及其它高价值候选的内容保全。
+This tool is intended for authorized live incident-response collection from
+Linux hosts. Its main coverage includes:
 
-本工具不是磁盘镜像、内存镜像、Rootkit 检测器、网络流量回溯平台或应用专用取证套件。它不能保证发现所有恶意行为，也不能证明主机安全。以下情况仍需结合 EDR、NDR/防火墙、云控制面、离线磁盘、内存和业务日志：
+- Running processes, their main executables, executable mappings, file
+  descriptors, sockets, and network namespaces.
+- Current network state, routes, neighbors, DNS/hosts, and kernel network
+  tables.
+- Accounts, SSH, PAM, sudo, user homes, command history, and user-level
+  persistence.
+- System persistence locations such as systemd, cron, init, profiles, udev,
+  tmpfiles, kernel-module loading, and `ld.so.preload`.
+- Security, authentication, audit, system, kernel, scheduled-task, package
+  management, cloud-init, and native journal logs.
+- Mount inventory; metadata from the system volume and homes; shallow metadata
+  and structurally high-risk candidate files from large data volumes.
+- Read-only baselines for Docker, Podman, containerd/`ctr`, and other available
+  container runtimes.
+- Preservation of high-value candidates such as deleted executables, memfd
+  objects, executables in temporary directories, and similar files.
 
-- 内核、`/proc` 或主机常用命令已被高权限攻击者篡改；
-- 恶意进程在采集前已经退出，且没有留下日志、持久化或文件痕迹；
-- 恶意文件位于普通业务目录，文件名、权限、位置和运行状态均没有结构性异常；
-- 需要恢复已删除文件、内存载荷、历史网络会话或应用内部操作；
-- 需要确认自然人身份、攻击意图或完成法律意义上的归因。
+This tool is not a disk imager, memory imager, rootkit detector, network-flow
+reconstruction platform, or application-specific forensic suite. It cannot
+guarantee discovery of every malicious action and cannot prove that a host is
+safe. Use EDR, NDR/firewall, cloud-control-plane, offline-disk, memory, and
+application evidence as appropriate when any of the following applies:
 
-现场脚本不联网、不安装软件、不执行采集到的程序、不主动绕过 EDR，也不会自动执行通过 `--toolbox` 或 `--probe` 提供的文件。采集过程仍会读取大量系统对象、调用本机只读命令并产生磁盘 I/O，可能触发 EDR 告警，因此应在授权、监控和容量可控的条件下运行。
+- A privileged attacker may have tampered with the kernel, `/proc`, or commands
+  commonly used on the host.
+- A malicious process ended before collection and left no log, persistence, or
+  file artifact.
+- A malicious file is in an ordinary business directory and has no structural
+  anomaly in name, permissions, location, or runtime state.
+- You need to recover deleted files, memory payloads, historical network
+  sessions, or internal application actions.
+- You need to establish a natural person's identity, attacker intent, or legal
+  attribution.
 
-## 2. 运行前准备
+The on-host script does not make network requests, install software, execute
+collected programs, actively bypass EDR, or automatically execute files supplied
+through `--toolbox` or `--probe`. Collection still reads many system objects,
+runs local read-only commands, and creates disk I/O, so it can trigger EDR
+alerts. Run it only with authorization, monitoring, and adequate capacity.
 
-1. 确认主机、时间范围、输出位置和敏感数据采集范围已经获得授权。
-2. 不要在采集前先杀进程、删除文件、清理日志或重启主机；这些操作会破坏最易消失的证据。
-3. 优先以 `root` 运行。非 root 运行不会被脚本强制拒绝，但 `/proc`、日志、home、持久化和样本读取会产生大量 `DENIED` 或 `INCOMPLETE`，不能视为等价采集。
-4. 选择一个已经存在、可写且容量足够的输出父目录。脚本会在其下创建新的证据目录、归档和可能的 recovery 目录，并拒绝覆盖同名路径。
-5. 从可信管理终端获取当前 UNIX 秒数，尽量在获取后立即启动采集。目标主机时钟可疑时，不要在目标机上生成这个值。
-6. 使用 `dist/release_manifest.json` 中的 SHA-256 核对实际部署脚本。该核对用于确认部署字节版本，不代表目标主机上的哈希工具一定可信。
+## 2. Before you run it
 
-可信 Linux 管理终端获取参考时间：
+1. Confirm authorization for the host, time range, output location, and scope
+   of sensitive-data collection.
+2. Do not kill processes, delete files, clear logs, or restart the host before
+   collection; these actions can destroy the most volatile evidence.
+3. Prefer running as `root`. Non-root execution is not forcibly rejected, but
+   `/proc`, logs, homes, persistence, and sample reads will often be `DENIED` or
+   `INCOMPLETE`; it is not an equivalent collection.
+4. Choose an existing, writable parent output directory with enough free space.
+   The script creates a new evidence directory, archive, and possibly a
+   recovery directory beneath it, and refuses to overwrite same-named paths.
+5. Obtain the current UNIX epoch from a trusted management terminal and start
+   collection promptly. If the target clock is suspect, do not generate this
+   value on the target.
+6. Use the SHA-256 in `dist/release_manifest.json` to verify the deployed
+   script. This confirms the deployed byte version; it does not mean the hash
+   tool on the target is necessarily trustworthy.
+
+Get a reference time from a trusted Linux management terminal:
 
 ```sh
 date -u +%s
 ```
 
-可信 Windows PowerShell 获取参考时间：
+Get a reference time from trusted Windows PowerShell:
 
 ```powershell
 [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
 ```
 
-目标机至少应具备 POSIX `sh`、可读的 `/proc` 和可写的输出文件系统；有界命令执行还要求 `sleep`、`dd` 和可执行的 shell `ulimit -f`。成功生成内部 manifest 需要可用的 `sha256sum` 或 OpenSSL SHA-256；生成 `.tar.gz` 还需要可用的 `tar` 与 `gzip`。其它命令缺失时，脚本会尽量使用可验证的降级路径，并把缺口写入能力矩阵、动作状态和证据缺口表。
+The target needs at least POSIX `sh`, readable `/proc`, and a writable output
+filesystem. Bounded command execution also requires `sleep`, `dd`, and a shell
+with executable `ulimit -f`. Creating the internal manifest requires usable
+`sha256sum` or OpenSSL SHA-256; creating `.tar.gz` also requires usable `tar`
+and `gzip`. When other commands are unavailable, the script uses verifiable
+fallback paths where possible and records the gap in the capability matrix,
+action status, and evidence-gap table.
 
-## 3. 命令格式
+## 3. Command form
 
 ```text
-sudo sh collect_linux_ir_universal_VERSION.sh [选项] OUTPUT_DIRECTORY
+sudo sh collect_linux_ir_universal_VERSION.sh [options] OUTPUT_DIRECTORY
 ```
 
-`OUTPUT_DIRECTORY` 是输出父目录，不是最终证据目录。它必须在运行前存在且可写，并且整条命令只能提供一个输出父目录。
+`OUTPUT_DIRECTORY` is the output parent directory, not the final evidence
+directory. It must already exist and be writable before execution, and the
+command accepts exactly one output parent directory.
 
-下文假设已经把当前 release 的现场脚本复制到目标机，并命名为 `/var/tmp/collect_linux_ir_universal.sh`。重命名不会改变脚本内容，但仍应在执行前核对 SHA-256。
+The examples below assume that the on-host script from the current release has
+been copied to the target as `/var/tmp/collect_linux_ir_universal.sh`. Renaming
+does not change the script content, but you should still verify its SHA-256
+before execution.
 
-## 4. 参数完整说明
+## 4. Complete parameter reference
 
-| 参数 | 是否必需 | 默认值 | 含义 |
+| Parameter | Required | Default | Meaning |
 | --- | --- | --- | --- |
-| `--profile quick\|standard\|extended` | 否 | `standard` | 选择资源包络。三个 profile 都运行核心证据域，只改变时间、数量和字节上限。 |
-| `--asset-label ID` | 是 | 无 | 资产标识，会进入 collection ID 和文件名。只允许字母、数字、点、下划线和短横线。 |
-| `--case-id ID` | 是 | 无 | 事件或工单标识。字符限制与 `--asset-label` 相同。 |
-| `--lookback-days N` | 否 | `30` | 近期日志窗口，主要用于 rendered journal。允许非负整数。 |
-| `--deep-lookback-days N` | 否 | `180` | 轮转日志和历史日志源的最深选择窗口，必须大于或等于 `--lookback-days`。 |
-| `--alert-time TEXT` | 否 | 空 | 保存操作员提供的告警时间原文，仅作为上下文，不参与时间过滤或自动推断。 |
-| `--reference-epoch N` | 否 | 空 | 启动时可信管理端的非负 UNIX 秒数。用于包名时间、日志窗口、时钟偏移/可信度记录和 receipt。目标机时钟可疑时强烈建议提供。 |
-| `--global-timeout N` | 否 | 由 profile 决定 | 采集动作阶段的总截止时间，单位秒，必须为正整数。封存阶段另有独立的有界超时。 |
-| `--action-timeout N` | 否 | 由 profile 决定 | 单个采集动作的默认上限，单位秒。部分子命令还会使用更小的专用上限。 |
-| `--per-root-timeout N` | 否 | 由 profile 决定 | 每个 home 与每个文件系统 root 的元数据遍历上限，单位秒。文件候选发现仍使用独立的 profile 时间/数量预算。 |
-| `--raw-budget-mb N` | 否 | 由 profile 决定 | 现场证据工作目录的原始字节预算，单位 MiB。整数 `0` 虽可解析，但实际采集不应使用。每次主要证据写入会按“原始预算剩余值”和“文件系统可用空间减去封存保留空间”的较小值动态收紧；该参数不会提高 profile 的归档最大值。 |
-| `--sample-budget-mb N` | 否 | 由 profile 决定 | 所有保全样本的总字节预算，单位 MiB。它不会提高 profile 的单样本上限。 |
-| `--sensitive metadata\|forensic\|full` | 否 | `forensic` | 控制日志、历史、持久化内容和进程环境等敏感证据的保全级别。 |
-| `--ioc VALUE` | 否 | 无 | 添加一个 IOC，可重复使用。单值最大 4096 字节，不允许换行。 |
-| `--ioc-file FILE` | 否 | 无 | 加载文本 IOC 文件，一行一个值，最大 4 MiB。可与多个 `--ioc` 同时使用。 |
-| `--toolbox PATH` + `--toolbox-sha256 HASH` | 否 | 无 | 两个参数必须成对提供；PATH 必须是可读普通文件，HASH 必须是 64 位十六进制 SHA-256。脚本只核验并记录，不复制、不执行，也不把它当作缺失命令的替代品。 |
-| `--probe PATH` + `--probe-sha256 HASH` | 否 | 无 | 输入要求与 toolbox 相同，只核验并记录，不执行。 |
-| `--no-archive` | 否 | 关闭 | 不创建外层 `.tar.gz`、receipt 和外部 `.sha256`，保留带内部 `SHA256SUMS` 的目录证据；分析器会把目录判为 `UNSEALED`。 |
-| `--no-host-advisory` | 否 | 关闭 | 已弃用的兼容参数。为避免证据遗漏，它不会关闭候选晋级或采集；使用时只会记录兼容请求并产生告警。不要在新流程中使用。 |
-| `-h`、`--help` | 否 | 无 | 显示现场脚本内置帮助并退出。 |
+| `--profile quick\|standard\|extended` | No | `standard` | Selects the resource envelope. All three profiles run the core evidence domains; they differ only in time, count, and byte limits. |
+| `--asset-label ID` | Yes | None | Asset identifier. It is included in the collection ID and filenames. Only letters, digits, dots, underscores, and hyphens are allowed. |
+| `--case-id ID` | Yes | None | Incident or ticket identifier. It has the same character restrictions as `--asset-label`. |
+| `--lookback-days N` | No | `30` | Recent-log window, primarily for rendered journal output. Accepts a non-negative integer. |
+| `--deep-lookback-days N` | No | `180` | Deepest selection window for rotated logs and historical log sources. It must be greater than or equal to `--lookback-days`. |
+| `--alert-time TEXT` | No | Empty | Preserves the operator-supplied alert-time text as context only. It does not filter time or perform automatic inference. |
+| `--reference-epoch N` | No | Empty | Non-negative UNIX epoch obtained from a trusted management endpoint at startup. Used for package naming time, log windows, clock-offset/trust recording, and the receipt. Strongly recommended when the target clock is suspect. |
+| `--global-timeout N` | No | Profile-specific | Total deadline for the collection-action phase, in seconds; must be a positive integer. The sealing phase has its own independent bounded timeout. |
+| `--action-timeout N` | No | Profile-specific | Default limit for one collection action, in seconds. Some subcommands use smaller specialized limits. |
+| `--per-root-timeout N` | No | Profile-specific | Metadata-traversal limit, in seconds, for each home and filesystem root. File-candidate discovery still uses independent profile time and count budgets. |
+| `--raw-budget-mb N` | No | Profile-specific | Raw-byte budget for the on-host evidence working directory, in MiB. Integer `0` parses but must not be used for an actual collection. Each major evidence write is dynamically constrained by the smaller of raw budget remaining and filesystem free space minus sealing reserve; this option never raises the profile's archive maximum. |
+| `--sample-budget-mb N` | No | Profile-specific | Total-byte budget for all preserved samples, in MiB. It does not raise the profile's per-sample limit. |
+| `--sensitive metadata\|forensic\|full` | No | `forensic` | Controls preservation depth for sensitive evidence such as logs, history, persistence content, and process environments. |
+| `--ioc VALUE` | No | None | Adds one IOC. It may be repeated. One value is limited to 4096 bytes and may not contain a newline. |
+| `--ioc-file FILE` | No | None | Loads a text IOC file with one value per line, up to 4 MiB. It can be combined with multiple `--ioc` arguments. |
+| `--toolbox PATH` + `--toolbox-sha256 HASH` | No | None | These options must be supplied together. `PATH` must be a readable regular file and `HASH` must be a 64-hex-character SHA-256. The script verifies and records it only; it does not copy or execute it, nor use it as a substitute for a missing command. |
+| `--probe PATH` + `--probe-sha256 HASH` | No | None | Has the same input rules as `--toolbox`; it is verified and recorded only, never executed. |
+| `--no-archive` | No | Off | Does not create the outer `.tar.gz`, receipt, or external `.sha256`; keeps directory evidence with internal `SHA256SUMS`. The analyzer classifies the directory as `UNSEALED`. |
+| `--no-host-advisory` | No | Off | Deprecated compatibility option. To avoid evidence loss, it does not disable candidate promotion or collection; it only records the compatibility request and emits a warning. Do not use it in new procedures. |
+| `-h`, `--help` | No | None | Shows the on-host script's built-in help and exits. |
 
-### Profile 默认资源包络
+### Default profile resource envelopes
 
-下表列出最常影响现场时长和包大小的默认值。实际生效值会写入 `00_case/effective_policy.tsv`。
+The following table lists the defaults most likely to affect collection time and
+package size. Actual effective values are written to
+`00_case/effective_policy.tsv`.
 
-| 项目 | quick | standard | extended |
+| Item | quick | standard | extended |
 | --- | ---: | ---: | ---: |
-| 采集动作总超时 | 900 秒 | 3600 秒 | 10800 秒 |
-| 单动作默认超时 | 120 秒 | 300 秒 | 900 秒 |
-| home/文件系统每 root 元数据超时 | 60 秒 | 180 秒 | 600 秒 |
-| 原始证据预算 | 1 GiB | 8 GiB | 32 GiB |
-| 样本总预算 | 512 MiB | 4 GiB | 16 GiB |
-| 单样本上限 | 256 MiB | 1 GiB | 4 GiB |
-| 每 root 文件候选上限 | 128 | 512 | 2048 |
-| 每 root 实际保全上限 | 24 | 96 | 384 |
-| 外层归档最大值 | 2 GiB | 16 GiB | 64 GiB |
+| Total collection-action timeout | 900 seconds | 3600 seconds | 10800 seconds |
+| Default per-action timeout | 120 seconds | 300 seconds | 900 seconds |
+| Per-root metadata timeout for home/filesystem | 60 seconds | 180 seconds | 600 seconds |
+| Raw-evidence budget | 1 GiB | 8 GiB | 32 GiB |
+| Total sample budget | 512 MiB | 4 GiB | 16 GiB |
+| Per-sample limit | 256 MiB | 1 GiB | 4 GiB |
+| File-candidate limit per root | 128 | 512 | 2048 |
+| Actual-preservation limit per root | 24 | 96 | 384 |
+| Outer archive maximum | 2 GiB | 16 GiB | 64 GiB |
 
-- `quick` 适合资源受限设备或需要尽快保全易失证据的场景，更容易出现 `BOUNDED_*`。
-- `standard` 是大多数服务器的推荐起点。
-- `extended` 适合“尽量一次采足”、主机容量和业务窗口充足的场景；它只是扩大同一套采集的资源包络。
+- `quick` is suitable for constrained devices or situations where volatile
+  evidence must be preserved quickly; `BOUNDED_*` outcomes are more likely.
+- `standard` is the recommended starting point for most servers.
+- `extended` is for situations where you want to collect as much as practical
+  in one pass and the host has sufficient capacity and maintenance window. It
+  only expands the resource envelope of the same collection model.
 
-原始证据预算与封存保留空间是两个独立约束：脚本不会从原始预算中重复扣除封存保留空间，而是按 `min(原始预算剩余值, 文件系统可用空间 - 封存保留空间)` 决定下一次主要写入的最大值。若剩余空间无法可靠测量、预算已经耗尽或某个绕过正常写入路径的动作导致事后复核失败，当前动作会降级为 `BOUNDED_BYTES`/`PARTIAL`，并停止后续非验证采集动作；不会继续把结果声明为完整成功。
+The raw-evidence budget and sealing reserve are independent constraints. The
+script does not subtract sealing reserve from raw budget twice; it chooses the
+next major write limit with `min(raw budget remaining, filesystem free space -
+sealing reserve)`. If free space cannot be measured reliably, the budget is
+exhausted, or an action that bypasses the normal write path fails post-check,
+the current action is downgraded to `BOUNDED_BYTES`/`PARTIAL` and subsequent
+non-validation collection actions stop. The result is never presented as a
+complete success.
 
-### Sensitive 模式
+### Sensitive modes
 
-| 模式 | 主要行为 |
+| Mode | Primary behavior |
 | --- | --- |
-| `metadata` | 日志、持久化对象和 home 敏感锚点以身份/元数据为主；不保全 shell/history 内容，也不生成 rendered journal。核心进程和网络证据仍会采集。 |
-| `forensic` | 推荐默认值。按字节上限保全日志、持久化对象、SSH/用户锚点和常见 history 内容，但不采集高价值进程的完整环境变量。 |
-| `full` | 包含 `forensic`，并对 Tier A 或 IOC 晋级进程保全 `/proc/PID/environ`。仅在敏感数据授权明确时使用。 |
+| `metadata` | Preserves identities and metadata for logs, persistence objects, and sensitive home anchors. It does not preserve shell/history content or render journals. Core process and network evidence is still collected. |
+| `forensic` | Recommended default. Preserves logs, persistence objects, SSH/user anchors, and common history content within byte limits, but does not collect complete environments for high-value processes. |
+| `full` | Includes `forensic` and preserves `/proc/PID/environ` for Tier A or IOC-promoted processes. Use only with explicit authorization for sensitive data. |
 
-`restricted/` 只是包内的敏感证据分区，不是加密区，也不会从归档中排除。现场脚本使用 `umask 077` 限制新文件权限，但下载后的证据仍应存放在受控位置。
+`restricted/` is a sensitive-evidence partition inside the package. It is not
+encrypted and is not excluded from the archive. The on-host script uses
+`umask 077` to limit permissions on new files, but downloaded evidence must
+still be kept in a controlled location.
 
-## 5. IOC 文件与匹配语义
+## 5. IOC files and matching semantics
 
-IOC 不必使用 TSV。推荐使用纯文本，一行一个精确值：
+IOCs do not need to use TSV. A plain-text file with one exact value per line is
+recommended:
 
 ```text
 203.0.113.50
@@ -127,19 +196,30 @@ example-c2.invalid
 /tmp/suspicious.bin
 ```
 
-注意：
+Notes:
 
-- 空行会忽略；当前格式不定义注释行，`# comment` 会被当成 IOC；
-- `--ioc-file` 可直接读取 Linux LF 或 Windows CRLF，解析时会移除每行末尾的一个 CR，同时在 `04_operator_context/iocs_supplied.raw` 中逐字节保留原文件；其它行首、行尾空格仍是值的一部分；
-- IOC 使用固定字符串匹配，主要检查采集时仍在运行的进程 `cmdline` 和主执行文件链接目标，用于提高进程事务与样本保全优先级；
-- IOC 不是全盘内容扫描规则，也不会替代离线日志、文件和网络分析；
-- 没有 IOC，或提供的 IOC 与本机实际 IOC 不一致时，deleted executable、memfd、临时目录执行、可执行映射、持久化位置和结构性文件候选发现仍会运行。
+- Blank lines are ignored. The current format does not define comment lines, so
+  `# comment` is treated as an IOC.
+- `--ioc-file` reads Linux LF and Windows CRLF directly. It removes one trailing
+  CR from each parsed line while preserving the original file byte-for-byte in
+  `04_operator_context/iocs_supplied.raw`; other leading and trailing spaces
+  remain part of the value.
+- IOCs use fixed-string matching, primarily against the `cmdline` and main
+  executable link target of processes still running during collection. They
+  raise the priority of process transactions and sample preservation.
+- An IOC is not a full-disk content-scan rule and does not replace offline log,
+  file, or network analysis.
+- Deleted executables, memfd objects, temporary-directory executables,
+  executable mappings, persistence locations, and structural file-candidate
+  discovery still run with no IOC or with an IOC that does not match the host.
 
-## 6. 现场命令示例
+## 6. On-host command examples
 
-### 6.1 标准模式，无已知 IOC
+### 6.1 Standard profile, no known IOC
 
-先创建专用输出父目录。下面的 epoch 只是语法示例，现场必须替换为可信管理终端刚生成的当前值。
+First create a dedicated output parent directory. The epoch below is a syntax
+example only; replace it during an incident with a current value generated by a
+trusted management terminal.
 
 ```sh
 sudo mkdir -p -m 700 /var/tmp/linux-ir-output
@@ -159,7 +239,7 @@ collector_rc=$?
 printf 'collector_rc=%s\n' "$collector_rc"
 ```
 
-### 6.2 Extended 模式，同时使用 IOC 文件和直接 IOC
+### 6.2 Extended profile with an IOC file and direct IOC
 
 ```sh
 TRUSTED_REFERENCE_EPOCH=1785974400
@@ -176,9 +256,9 @@ sudo sh /var/tmp/collect_linux_ir_universal.sh \
   /var/tmp/linux-ir-output
 ```
 
-### 6.3 资源受限或 BusyBox 设备
+### 6.3 Constrained or BusyBox device
 
-如果当前会话已经是 root，不需要再使用 `sudo`：
+If the current session is already root, `sudo` is not needed:
 
 ```sh
 mkdir -p -m 700 /tmp/linux-ir-output
@@ -200,7 +280,7 @@ sh /tmp/collect_linux_ir_universal.sh \
   /tmp/linux-ir-output
 ```
 
-### 6.4 只保留目录证据
+### 6.4 Retain directory evidence only
 
 ```sh
 TRUSTED_REFERENCE_EPOCH=1785974400
@@ -214,74 +294,136 @@ sudo sh /var/tmp/collect_linux_ir_universal.sh \
   /mnt/evidence
 ```
 
-`--no-archive` 的正常退出码是 `20`。目录可以由可信分析器验证内部 manifest，但它没有外层归档提供的封存边界，最终 `seal_state` 会是 `UNSEALED`。
+The normal exit code for `--no-archive` is `20`. The directory can be checked
+by the trusted analyzer against its internal manifest, but it has no sealing
+boundary supplied by an outer archive; its final `seal_state` is `UNSEALED`.
 
-## 7. 脚本实际采集什么
+## 7. What the script actually collects
 
-### 7.1 案件、时钟和能力信息
+### 7.1 Case, clock, and capability information
 
-- invocation、case ID、asset label、profile、时间窗口、IOC 数量和实际策略；
-- 目标机 realtime、monotonic、时区、参考时间偏移和时钟可信状态；
-- 本机命令存在性、工具对象身份、功能探测、归档和 manifest 后端；
-- supplied toolbox/probe 的期望与观测 SHA-256，仅记录不执行；
-- 每个动作的开始、结束、退出状态、stdout/stderr、输出计数、预算检查点和证据缺口。
-- 命令 stderr 使用独立的 64 KiB 诊断上限；超出时继续排空以保留目标真实退出码，并在证据中写入 `IR_STDERR_TRUNCATED=YES` 或 `.truncated` sidecar。
+- Invocation, case ID, asset label, profile, time window, IOC count, and
+  effective policy.
+- Target realtime, monotonic time, time zone, reference-time offset, and clock
+  trust state.
+- Availability of local commands, identities of tool objects, feature probes,
+  and archive/manifest backends.
+- Expected and observed SHA-256 for a supplied toolbox/probe, recorded but never
+  executed.
+- Start, end, exit state, stdout/stderr, output counts, budget checkpoints, and
+  evidence gaps for every action.
+- Command stderr has an independent 64 KiB diagnostic limit. When that limit is
+  exceeded, the script continues draining stderr to preserve the real target
+  exit code and writes `IR_STDERR_TRUNCATED=YES` or a `.truncated` sidecar into
+  the evidence.
 
-### 7.2 易失进程与网络证据
+### 7.2 Volatile process and network evidence
 
-- `/proc/PID` 中的 stat、status、cmdline、comm、cgroup、loginuid、maps、limits、I/O 等原始对象；
-- boot ID、PID 与 start ticks 组合的进程身份，及采集前后变化状态；
-- `/proc/PID/exe` 目标、身份 provider/strength、deleted、memfd、临时路径和映射特征；
-- 进程 FD、socket inode、network namespace 以及高优先级进程的 pre/post FD 与网络表微事务；
-- `/proc/net/tcp*`、UDP、raw、UNIX socket、route、ARP、netlink、sockstat 等内核表；
-- `ip`、`ss` 的可用参数变体、地址、路由、规则、邻居和当前 socket 输出。
+- Raw `stat`, `status`, `cmdline`, `comm`, `cgroup`, `loginuid`, `maps`,
+  `limits`, I/O, and related objects from `/proc/PID`.
+- Process identity composed of boot ID, PID, and start ticks, plus its state
+  before and after collection.
+- `/proc/PID/exe` target, identity provider/strength, deleted, memfd,
+  temporary-path, and mapping features.
+- Process FDs, socket inodes, network namespaces, and pre/post microtransactions
+  of FDs and network tables for high-priority processes.
+- Kernel tables including `/proc/net/tcp*`, UDP, raw, UNIX sockets, routes, ARP,
+  netlink, and sockstat.
+- Available `ip` and `ss` option variants; address, route, rule, neighbor, and
+  current-socket output.
 
-### 7.3 样本与文件保全
+### 7.3 Sample and file preservation
 
-- 对高价值进程优先尝试保全主执行文件和可执行映射；
-- 对文件系统结构性候选建立确定性、按 root 公平的调度表；
-- 复制前后记录来源身份，检测读取期间的变化、竞争、拒绝、时间和字节边界；
-- 完整样本按 SHA-256 内容寻址保存到 `03_samples/sha256/<sha256>.bin`，并通过 source、lifecycle、identity 和 content binding 表描述来源关系；
-- 不会执行样本，也不会因为哈希命中自动宣布其恶意。
+- Prioritizes preservation of main executables and executable mappings for
+  high-value processes.
+- Creates a deterministic, root-fair schedule for structurally significant
+  filesystem candidates.
+- Records source identity before and after copying, detecting changes during
+  read, races, denial, and time/byte boundaries.
+- Stores complete samples content-addressed as
+  `03_samples/sha256/<sha256>.bin` and describes source relationships through
+  lifecycle, identity, and content-binding tables.
+- Never executes a sample or automatically declares it malicious because a hash
+  matched.
 
-### 7.4 账号、home 与持久化
+### 7.4 Accounts, homes, and persistence
 
-- `/etc/passwd`、group、login.defs、shells、nsswitch、PAM、sudo、SSH 客户端/服务端配置；
-- root、活动用户、`/home/*` 和交互式用户的 home 元数据；服务账号至少保留关键锚点决策；
-- authorized_keys、SSH config/known_hosts、shell profile、用户 systemd、autostart 和常见 history；
-- systemd system/user unit、generator、transient unit、cron/anacron/at、init/rc、profile/environment、udev、tmpfiles、modules-load、modprobe、sysctl、`ld.so.preload`、PAM、sudo、SSH、NetworkManager dispatcher、MOTD、OpenRC/runit/s6 等位置；
-- 每个持久化来源和对象都有路径 locator、身份、选择结果、表示方式和缺口原因。
+- `/etc/passwd`, group, login.defs, shells, nsswitch, PAM, sudo, and SSH
+  client/server configuration.
+- Home metadata for root, active users, `/home/*`, and interactive users;
+  service accounts retain at least the decisions for critical anchors.
+- Authorized keys, SSH config/known_hosts, shell profiles, user systemd,
+  autostart entries, and common history.
+- System/user systemd units, generators, transient units, cron/anacron/at,
+  init/rc, profile/environment, udev, tmpfiles, modules-load, modprobe, sysctl,
+  `ld.so.preload`, PAM, sudo, SSH, NetworkManager dispatcher, MOTD, and
+  OpenRC/runit/s6 locations.
+- Each persistence source and object has a path locator, identity, selection
+  result, representation, and reason for any gap.
 
-### 7.5 日志、内核与容器
+### 7.5 Logs, kernel, and containers
 
-- auth/secure、messages/syslog、audit、kern、cron、mail、wtmp/btmp/lastlog、accounting、防火墙、包管理、cloud-init、boot 等活动与轮转日志；
-- native journal 文件及在非 `metadata` 模式下生成的限定窗口 rendered journal；
-- `/proc/modules`、内核 cmdline、mountinfo、文件系统、LSM/lockdown 和相关 sysctl；
-- 可用时采集 `lsmod`、BPF、`tc`、nftables、iptables/ipset 的只读输出；
-- 可用时采集 Docker、Podman、`ctr` 状态和常见容器配置位置。
+- Activity and rotated logs for auth/secure, messages/syslog, audit, kern, cron,
+  mail, wtmp/btmp/lastlog, accounting, firewall, package management, cloud-init,
+  boot, and similar sources.
+- Native journal files and, outside `metadata` mode, bounded-window rendered
+  journal output.
+- `/proc/modules`, kernel command line, mountinfo, filesystems, LSM/lockdown,
+  and relevant sysctl values.
+- When available, read-only output from `lsmod`, BPF, `tc`, nftables, and
+  iptables/ipset.
+- When available, Docker, Podman, and `ctr` state plus common container
+  configuration locations.
 
-### 7.6 文件系统覆盖与大数据盘策略
+### 7.6 Filesystem coverage and large-data-volume policy
 
-脚本不会对所有挂载点进行无界的全内容复制。它根据 `/proc/self/mountinfo` 对 root 分类并使用不同策略：
+The script does not make unbounded full-content copies of every mount. It
+classifies roots from `/proc/self/mountinfo` and applies different policies:
 
-- 系统文件系统：在同一文件系统边界内采集较广的 NUL 安全元数据，并显式排除当前证据输出目录与 recovery；结构性候选搜索会另外避开伪文件系统、home、`/var/lib` 和 `/var/cache` 等批量树，home 由专用模块逐用户覆盖；
-- home：逐个用户 root 采集元数据和关键账号/持久化锚点，受每 root 时间和字节上限控制；
-- 本地大数据盘或未知本地挂载：元数据默认只到深度 2，结构性候选搜索默认只到深度 4；
-- `/tmp`、`/var/tmp`、`/dev/shm`、`/run` 等 transient 挂载：优先发现可执行文件、ELF 和脚本候选；
-- NFS、CIFS、SSHFS 等远程挂载及 proc/sysfs/cgroup 等虚拟挂载：默认只保留挂载清单，不进行深度遍历；
-- 所有 root 仍受总时间、动作时间、每 root 时间、元数据字节、候选数量、实际保全数量和整包字节预算共同限制。
+- System filesystems: collects broader NUL-safe metadata within the same
+  filesystem boundary and explicitly excludes the current evidence output and
+  recovery directories. Structural-candidate discovery also avoids bulk trees
+  such as pseudo-filesystems, homes, `/var/lib`, and `/var/cache`; the dedicated
+  home module covers homes per user.
+- Homes: collects metadata and critical account/persistence anchors for each
+  user root, subject to per-root time and byte limits.
+- Local large-data volumes or unknown local mounts: metadata defaults to depth
+  2 and structural-candidate discovery defaults to depth 4.
+- Transient mounts such as `/tmp`, `/var/tmp`, `/dev/shm`, and `/run`: prioritizes
+  executable, ELF, and script candidates.
+- Remote mounts such as NFS, CIFS, and SSHFS, and virtual mounts such as
+  proc/sysfs/cgroup: retains the mount inventory only by default; no deep
+  traversal occurs.
+- Every root is still constrained by total time, action time, per-root time,
+  metadata bytes, candidate count, actual-preservation count, and whole-package
+  byte budgets.
 
-因此，大容量数据盘不会仅因容量大而无限运行；海量小文件仍可能使某个 root 达到时间或数量边界，此时脚本会写入 `BOUNDED_TIME`、`BOUNDED_COUNT` 或 `BOUNDED_BYTES`，而不是把截断伪装成完整成功。不要为了“扫完所有盘”盲目把 `--per-root-timeout` 和预算调得极大。
+As a result, a large data volume does not run indefinitely simply because of its
+size. A huge number of small files can still make a root reach a time or count
+boundary. The script then writes `BOUNDED_TIME`, `BOUNDED_COUNT`, or
+`BOUNDED_BYTES` rather than presenting a truncated collection as a complete
+success. Do not blindly make `--per-root-timeout` and budgets extremely large
+just to “scan every disk.”
 
-## 8. 并发与主机扰动
+## 8. Concurrency and host impact
 
-独立证据动作默认串行执行，不会同时并发扫描多个大目录。单个动作内部可能使用管道、watchdog、压缩进程或受控辅助进程来实现硬超时、字节限制和进程组清理。这些辅助并发不等于多线程全盘扫描。
+Independent evidence actions run serially by default; the script does not scan
+multiple large directories concurrently. Within one action it may use pipelines,
+watchdogs, compression processes, or controlled helper processes to implement
+hard timeouts, byte limits, and process-group cleanup. These helpers are not a
+multithreaded full-disk scan.
 
-串行设计减少 I/O 争用和跨动作时间关系混乱，但不能消除业务影响。生产主机应监控 CPU、I/O、剩余空间和 EDR 告警；如果业务窗口很短，先用 `quick` 保全易失证据，再根据 `evidence_gaps.tsv` 决定是否补充，而不是在第一次运行中使用无界命令。
+The serial design reduces I/O contention and confusion in timing relationships
+between actions, but it cannot eliminate business impact. Monitor CPU, I/O,
+free space, and EDR alerts on production hosts. If the available maintenance
+window is short, first preserve volatile evidence with `quick`, then decide
+whether to supplement based on `evidence_gaps.tsv`; do not use unbounded
+commands on the first run.
 
-## 9. 输出结构
+## 9. Output layout
 
-正常归档模式会保留证据目录，并在同一输出父目录生成归档、receipt 和外部 SHA-256：
+In normal archive mode, the evidence directory is retained and the archive,
+receipt, and external SHA-256 are written to the same output parent directory:
 
 ```text
 OUTPUT_DIRECTORY/
@@ -299,71 +441,120 @@ OUTPUT_DIRECTORY/
 ├── ir_linux_ASSET_TIMESTAMP.tar.gz
 ├── ir_linux_ASSET_TIMESTAMP.tar.gz.receipt.json
 ├── ir_linux_ASSET_TIMESTAMP.tar.gz.sha256
-└── .linux-ir-recovery-ir_linux_ASSET_TIMESTAMP/    # 仅在进程原始树成功压缩并迁移副本时出现
+└── .linux-ir-recovery-ir_linux_ASSET_TIMESTAMP/    # appears only when the process raw tree is successfully compressed and the copies are relocated
 ```
 
-主要目录含义：
+Main directories and files:
 
-- `00_case/`：调用参数、实际策略、能力矩阵、动作状态、缺口、覆盖、保全需求/结果、pre-seal invariants 和主机侧完整性状态；
-- `01_raw/`：进程、网络、内核、账号、持久化、日志、文件系统、容器和每动作原始输出；
-- `02_host_advisory/`：基于结构信号的候选发现、排序和优先级事务，不是恶意判决；
-- `03_samples/`：内容寻址样本和来源/生命周期/绑定表，按恶意样本对待；
-- `04_operator_context/`：原始 IOC、alert time 和 reference epoch；
-- `restricted/`：history、用户锚点、进程环境等敏感证据；
-- `99_diagnostics/`：命令 stderr、范围决策、边界状态、降级和封存失败细节；其中 `prior_evidence_roots.tsv` 记录本轮发现的历史 Linux IR 证据根目录及验证结果，`prior_evidence_state.raw` 保存探测边界状态；
-- `SHA256SUMS`：包内文件 manifest；
-- 外部 `receipt.json`：归档名、归档 SHA-256、字节数、pre-seal 状态和期望采集器退出码；
-- 外部 `.sha256`：便于人工工具核对的归档摘要。
+- `00_case/`: invocation parameters, effective policy, capability matrix,
+  action status, gaps, coverage, preservation requirements/results, pre-seal
+  invariants, and host-side integrity state.
+- `01_raw/`: process, network, kernel, account, persistence, log, filesystem,
+  container, and per-action raw output.
+- `02_host_advisory/`: candidate discovery, ranking, and priority transactions
+  based on structural signals; it is not a malware verdict.
+- `03_samples/`: content-addressed samples plus source/lifecycle/binding tables;
+  treat as malicious samples.
+- `04_operator_context/`: original IOC input, alert time, and reference epoch.
+- `restricted/`: sensitive evidence such as history, user anchors, and process
+  environments.
+- `99_diagnostics/`: command stderr, scope decisions, boundary states,
+  downgrades, and sealing-failure details. `prior_evidence_roots.tsv` records
+  historical Linux IR evidence roots discovered in this run and their validation
+  result; `prior_evidence_state.raw` preserves probing boundary state.
+- `SHA256SUMS`: manifest for files inside the package.
+- External `receipt.json`: archive name, archive SHA-256, byte count, pre-seal
+  state, and expected collector exit code.
+- External `.sha256`: archive digest for manual-tool verification.
 
-### 9.1 历史证据包的重复采集控制
+### 9.1 Controlling repeat collection of prior evidence packages
 
-脚本可能在临时目录、用户目录或其它挂载盘中遇到以前生成的 Linux IR 证据包。历史包里的 ELF、脚本和内容寻址样本本身并不等同于本轮主机上的新恶意文件；如果每次都把它们重新当作现场候选，会浪费候选配额、延长采集时间，并掩盖真正的现场对象。
+The script can encounter Linux IR evidence packages produced in earlier runs in
+temporary directories, user directories, or other mounted volumes. The ELF,
+scripts, and content-addressed samples inside a historical package are not, by
+themselves, new malicious files on the current host. Treating them as fresh
+on-host candidates every time wastes candidate quota, increases collection time,
+and obscures genuine live objects.
 
-因此，候选发现阶段会对目录名不敏感地探测历史证据根目录，并对其控制面、清单、固定采集器副本、文件集合和根目录身份做严格校验：
+The candidate-discovery phase therefore probes historical evidence roots without
+depending on directory names and strictly checks their control plane, manifest,
+fixed collector copy, file set, and root identity:
 
-- `VERIFIED`：完整验证通过。清单声明的历史派生文件只记录为抑制计数，不进入本轮文件候选和样本保全；
-- `REJECTED`：任一校验失败、工具不可用、路径发生变化或权限边界不满足。脚本立即回退为正常扫描，不把该目录当作可信历史包；
-- 探测超时、达到边界或无法判定时同样 fail-open，剩余路径继续正常扫描。
+- `VERIFIED`: complete validation succeeded. Historical derived files declared
+  by the manifest are recorded only as suppression counts; they do not enter
+  this run's file candidates or sample preservation.
+- `REJECTED`: any validation failure, unavailable tool, path change, or unmet
+  permission boundary. The script immediately falls back to normal scanning and
+  does not trust the directory as a historical package.
+- A probe timeout, boundary, or inability to decide also fails open; remaining
+  paths continue through normal scanning.
 
-这不是恶意判定，也不是对目录的永久排除。历史包中未被清单声明的新文件、额外 ELF、脚本或篡改内容仍会正常进入候选发现。请在分析工作站查看 `99_diagnostics/prior_evidence_roots.tsv`，结合 `candidate_state` 中的 `suppressed` 数量判断本轮是否发生了重复证据抑制。该机制依赖主机本地控制面和 DAC 保护，不能抵抗已经完全控制 root 的攻击者伪造整套证据包；需要抵抗此类伪造时，应增加外部签名信任锚。
+This is not a malware verdict or a permanent exclusion for a directory. New
+files, extra ELF objects, scripts, or tampered content not declared by the
+historical manifest still enter candidate discovery normally. On the analysis
+workstation, inspect `99_diagnostics/prior_evidence_roots.tsv` and the
+`suppressed` count in `candidate_state` to determine whether duplicate evidence
+suppression occurred. This mechanism relies on the host-local control plane and
+DAC protection; it cannot resist an attacker who completely controls root and
+forges a complete evidence package. Add an external signing trust anchor when
+you must resist that type of forgery.
 
-## 10. 外部 process raw recovery
+## 10. External process-raw recovery
 
-运行中进程的 `/proc/PID` 原始对象最初以普通松散文件采集。归档模式下，脚本可能把完整进程原始树写入包内未压缩的 `01_raw/volatile/process_raw_full.tar`，并在发布前验证成员数和 tar 内容比较。`status.raw`、`cmdline.raw` 和 `link_exe.raw` 仍保留为包内直接权威引用。
+Raw `/proc/PID` objects for running processes are initially collected as
+ordinary loose files. In archive mode, the script may write a complete process
+raw tree to the uncompressed in-package
+`01_raw/volatile/process_raw_full.tar` and validate member count and tar content
+before release. `status.raw`, `cmdline.raw`, and `link_exe.raw` remain direct,
+authoritative in-package references.
 
-即使主机 tar 自检通过，也不能仅依赖失陷主机上的同一个工具来证明可以不可逆删除原件。因此，其它松散进程原始文件不会被删除，而会原子迁移到输出父目录下的隐藏 sibling：
+Even if the host's tar self-check passes, do not rely solely on the same tool on
+a compromised host to justify irreversibly deleting the originals. Other loose
+process-raw files are not deleted; they are atomically moved to a hidden sibling
+under the output parent directory:
 
 ```text
 .linux-ir-recovery-<collection_id>/01_raw/volatile/processes/
 ```
 
-处理规则：
+Handling rules:
 
-1. 不要在目标机采集完成后立即删除 recovery。
-2. 先把 `.tar.gz`、`.receipt.json` 和 `.sha256` 下载到可信工作站。
-3. 使用匹配 release 的分析器执行 `verify`，确认外层归档、包内 manifest、schema、不变量和 process raw bundle 均通过。
-4. 只有验证通过并确认不再需要目标机回退副本后，才人工核对并清理 recovery 的精确路径。
-5. 如果 verify 失败、归档下载损坏或 process raw bundle 无效，保留 recovery 和证据目录用于补救，不要重新运行清理命令覆盖现场。
+1. Do not delete recovery immediately after collection on the target.
+2. First download the `.tar.gz`, `.receipt.json`, and `.sha256` to a trusted
+   workstation.
+3. Run the matching-release analyzer with `verify` and confirm that the outer
+   archive, in-package manifest, schema, invariants, and process-raw bundle all
+   pass.
+4. Only after verification succeeds and no target-side rollback copy is needed,
+   manually verify and remove the exact recovery path.
+5. If `verify` fails, archive transfer is corrupted, or the process-raw bundle
+   is invalid, retain recovery and the evidence directory for remediation; do
+   not overwrite the live scene by rerunning cleanup commands.
 
-使用 `--no-archive` 时不会进行这项进程树压缩，松散文件保留在证据目录内，通常不会创建外部 recovery。
+With `--no-archive`, process-tree compression does not run. Loose files stay in
+the evidence directory and an external recovery directory is usually not
+created.
 
-## 11. 现场退出码
+## 11. On-host exit codes
 
-| 退出码 | 含义 | 后续动作 |
+| Exit code | Meaning | Next action |
 | ---: | --- | --- |
-| `0` | 外层归档、receipt 和 SHA-256 已生成；主机侧状态满足 `READY_FOR_ANALYSIS`。 | 仍必须下载并用可信分析器验证。它不代表主机无感染。 |
-| `10` | 归档已生成且可分析，但存在明确的采集缺口、身份降级、动作失败或时间/数量/字节边界。 | 查看 `action_runs.tsv`、`evidence_gaps.tsv` 和分析器 issues，决定是否补采。 |
-| `20` | 显式使用 `--no-archive`，或外层归档/receipt 生成失败；目录证据和内部 manifest 通常仍保留。 | 保护目录和 recovery；在可信工作站验证目录，必要时使用安全传输或重新封装。 |
-| `2` | 参数、前置条件、初始化或 manifest/finalize 出现致命错误。 | 查看终端错误和已经生成的 `99_diagnostics/`；不要假定已有完整证据包。 |
-| `130` | 收到 HUP/INT/TERM 并中止。 | 保留部分目录，记录中止时间；根据现场状态决定是否重新采集。 |
+| `0` | Outer archive, receipt, and SHA-256 were created; host-side state meets `READY_FOR_ANALYSIS`. | You must still download and validate with the trusted analyzer. It does not mean the host is not compromised. |
+| `10` | The archive was created and is analyzable, but explicit collection gaps, identity degradation, action failures, or time/count/byte boundaries exist. | Inspect `action_runs.tsv`, `evidence_gaps.tsv`, and analyzer issues to decide whether supplemental collection is required. |
+| `20` | `--no-archive` was explicitly used, or the outer archive/receipt could not be created; directory evidence and its internal manifest usually remain. | Protect the directory and recovery; validate the directory on a trusted workstation, and use secure transfer or repackaging if needed. |
+| `2` | A fatal parameter, precondition, initialization, manifest, or finalize error occurred. | Inspect terminal errors and any `99_diagnostics/` already produced; do not assume a complete evidence package exists. |
+| `130` | Collection stopped after HUP/INT/TERM. | Retain the partial directory, record the abort time, and decide whether to recollect based on live conditions. |
 
-退出码描述的是采集与封存质量，不是感染结论。`0` 不能证明安全，`10` 也不等于“脚本无用”。
+Exit codes describe collection and sealing quality, not an infection conclusion.
+`0` cannot prove safety, and `10` does not mean the script is useless.
 
-## 12. 下载证据
+## 12. Downloading evidence
 
-采集结束时终端会打印实际 archive、receipt、SHA-256 和 recovery 路径。建议复制准确文件名，不使用可能匹配多轮采集结果的宽泛通配符。
+At the end of collection, the terminal prints the actual archive, receipt,
+SHA-256, and recovery paths. Copy the exact filenames rather than using broad
+wildcards that can match results from multiple collection runs.
 
-普通 OpenSSH：
+Standard OpenSSH:
 
 ```sh
 scp root@HOST:/var/tmp/linux-ir-output/ir_linux_ASSET_TIMESTAMP.tar.gz .
@@ -371,7 +562,8 @@ scp root@HOST:/var/tmp/linux-ir-output/ir_linux_ASSET_TIMESTAMP.tar.gz.receipt.j
 scp root@HOST:/var/tmp/linux-ir-output/ir_linux_ASSET_TIMESTAMP.tar.gz.sha256 .
 ```
 
-老旧 BusyBox 没有 `sftp-server` 时，现代 OpenSSH `scp` 需要强制旧 SCP 协议：
+When an older BusyBox host lacks `sftp-server`, force the legacy SCP protocol
+required by modern OpenSSH `scp`:
 
 ```sh
 scp -O root@HOST:/tmp/linux-ir-output/ir_linux_ASSET_TIMESTAMP.tar.gz .
@@ -379,15 +571,20 @@ scp -O root@HOST:/tmp/linux-ir-output/ir_linux_ASSET_TIMESTAMP.tar.gz.receipt.js
 scp -O root@HOST:/tmp/linux-ir-output/ir_linux_ASSET_TIMESTAMP.tar.gz.sha256 .
 ```
 
-大包优先使用支持断点续传的受控 `rsync`/SFTP/文件传输平台，不建议使用存在 4 GiB 限制或缺乏完整性校验的终端 `sz` 流程。下载完成前不要删除目标机上的证据目录或 recovery。
+For large packages, prefer controlled `rsync`, SFTP, or file-transfer systems
+that support resume. Do not use terminal `sz` workflows that have a 4 GiB limit
+or lack integrity validation. Do not delete the evidence directory or recovery
+on the target until the download is complete.
 
-## 13. 可信工作站离线验证与分析
+## 13. Offline validation and analysis on a trusted workstation
 
-分析器只需要 Python 标准库。必须从与证据 schema 匹配的 release bundle 运行，不要使用证据包里的任何脚本或程序。
+The analyzer uses only the Python standard library. Run it from a release bundle
+that matches the evidence schema; never run any script or program from inside
+the evidence package.
 
-### 13.1 验证归档和传输
+### 13.1 Verify archive and transfer
 
-Windows PowerShell：
+Windows PowerShell:
 
 ```powershell
 cd D:\Projects\LinuxIR-Collector
@@ -404,11 +601,15 @@ python .\analyzer\ir_analyze.py verify `
 $LASTEXITCODE
 ```
 
-不提供 receipt 时仍会验证归档结构、schema、manifest 和跨表不变量，但 `transport_state` 会保持 `NOT_VERIFIED`。目录证据也可以作为 `evidence` 验证，但不要给目录传 archive receipt；有效目录会得到 `seal_state: UNSEALED` 和 `disposition: DIRECTORY_ONLY_UNSEALED`。
+Without a receipt, the analyzer still validates archive structure, schema,
+manifest, and cross-table invariants, but `transport_state` remains
+`NOT_VERIFIED`. Directory evidence can also be supplied as `evidence`, but do
+not supply an archive receipt for a directory. A valid directory receives
+`seal_state: UNSEALED` and `disposition: DIRECTORY_ONLY_UNSEALED`.
 
-### 13.2 建立离线分析目录
+### 13.2 Create an offline analysis directory
 
-`--output` 必须是尚不存在的新目录：
+`--output` must name a new directory that does not already exist:
 
 ```powershell
 $Analysis = 'D:\Evidence\analysis_ASSET_TIMESTAMP'
@@ -421,18 +622,23 @@ python .\analyzer\ir_analyze.py analyze `
 $LASTEXITCODE
 ```
 
-正常输出包括：
+Normal output includes:
 
-- `validation.json`：完整验证状态、计数和 issues；
-- `case.sqlite`：基础规范化案件模型；
-- `reports/summary.md`：便于人工阅读的验证与计数摘要；
-- `normalized/`：为后续规范化输出预留的目录。
+- `validation.json`: complete validation state, counts, and issues.
+- `case.sqlite`: baseline normalized case model.
+- `reports/summary.md`: human-readable validation and count summary.
+- `normalized/`: reserved directory for subsequent normalized output.
 
-若 archive/schema/seal/transport 存在不安全错误，`analyze` 默认拒绝继续。`--analyze-invalid-as-untrusted` 只用于在副本上进行人工抢救，它不会恢复证据可信度，也不能把 invalid 包变成有效证据。
+If archive/schema/seal/transport has an unsafe error, `analyze` refuses to
+continue by default. `--analyze-invalid-as-untrusted` is only for manual salvage
+on a copy. It does not restore evidence trustworthiness or turn an invalid
+package into valid evidence.
 
-### 13.3 显式导出一个样本
+### 13.3 Explicitly export one sample
 
-只有验证无 error 的证据源才能导出样本。输出文件按 SHA-256 命名，已有同名文件时分析器会拒绝覆盖：
+Only an evidence source with no validation error may export a sample. Output is
+named by SHA-256, and the analyzer refuses to overwrite an existing file with
+the same name:
 
 ```powershell
 python .\analyzer\ir_analyze.py export-sample `
@@ -442,41 +648,71 @@ python .\analyzer\ir_analyze.py export-sample `
   --output 'D:\Evidence\isolated_samples'
 ```
 
-导出的对象可能是正在使用的恶意程序。应放在隔离、不可执行、受访问控制的分析环境中，不能双击或直接运行。
+An exported object may be an active malicious program. Keep it in an isolated,
+non-executable, access-controlled analysis environment; do not double-click or
+run it directly.
 
-### 13.4 分析器退出码
+### 13.4 Analyzer exit codes
 
-| 命令 | `0` | `1` | `2` |
+| Command | `0` | `1` | `2` |
 | --- | --- | --- | --- |
-| `verify` | 没有 error | 完成验证但存在 error | 参数、I/O 或 archive 安全错误导致命令失败 |
-| `analyze` | 建模完成且没有 error | 建模完成但验证结果仍有 error | invalid 证据被拒绝，或参数/I/O 失败 |
-| `export-sample` | 样本已校验并导出 | 不使用 | 证据无效、SHA-256/路径错误、目标冲突或导出失败 |
+| `verify` | No error | Validation completed but errors exist | Parameter, I/O, or archive-safety error caused the command to fail |
+| `analyze` | Modeling completed with no error | Modeling completed but validation still has errors | Invalid evidence was refused, or parameters/I/O failed |
+| `export-sample` | Sample validated and exported | Not used | Invalid evidence, incorrect SHA-256/path, destination conflict, or export failure |
 
-## 14. 如何判读结果
+## 14. How to interpret results
 
-优先按以下顺序查看：
+Review results in this order:
 
-1. 可信分析器输出的 `seal_state`、`transport_state`、`disposition` 和 `issues`；
-2. `00_case/evidence_integrity_state.json`：目标机在封存前声明的 acquisition/sample/advisory 状态；这是主机侧视图，不是最终验证结论；
-3. `00_case/action_runs.tsv`：每个采集动作的终态，重点关注 `ERROR`、`PARTIAL`、`DENIED`、`UNSUPPORTED`、`CHANGED_DURING_READ`、`INTERFERED` 和 `BOUNDED_*`；
-4. `00_case/evidence_gaps.tsv`：未采、未完成、竞争变化、权限不足和预算边界；
-5. `00_case/preseal_invariants.tsv` 与 `00_case/preservation_results_reconciled.tsv`：跨证据关系和每项保全需求的终态；
-6. `00_case/coverage_by_root.tsv`、`99_diagnostics/local_mount_roots.tsv` 和 `99_diagnostics/home_scope_decisions.tsv`：home、系统盘、大数据盘、远程盘和虚拟挂载的实际覆盖；
-7. `01_raw/volatile/process_raw_compaction.tsv`：进程原始树是否完整进入 bundle、是否创建 recovery、是否存在 relocation failure；
-8. `01_raw/logs/source_index.tsv`、持久化对象表、样本 source/lifecycle/binding 表和候选调度表：判断具体对象是完整、HEAD/TAIL、metadata-only、bounded 还是失败。
+1. `seal_state`, `transport_state`, `disposition`, and `issues` from the trusted
+   analyzer.
+2. `00_case/evidence_integrity_state.json`: acquisition/sample/advisory state
+   declared by the target before sealing. This is the host-side view, not the
+   final validation conclusion.
+3. `00_case/action_runs.tsv`: terminal state of each collection action. Focus on
+   `ERROR`, `PARTIAL`, `DENIED`, `UNSUPPORTED`, `CHANGED_DURING_READ`,
+   `INTERFERED`, and `BOUNDED_*`.
+4. `00_case/evidence_gaps.tsv`: omissions, incomplete work, racing changes,
+   insufficient permission, and budget boundaries.
+5. `00_case/preseal_invariants.tsv` and
+   `00_case/preservation_results_reconciled.tsv`: cross-evidence relationships
+   and the final state of every preservation requirement.
+6. `00_case/coverage_by_root.tsv`,
+   `99_diagnostics/local_mount_roots.tsv`, and
+   `99_diagnostics/home_scope_decisions.tsv`: actual coverage of homes, the
+   system volume, large data volumes, remote volumes, and virtual mounts.
+7. `01_raw/volatile/process_raw_compaction.tsv`: whether the process raw tree
+   fully entered the bundle, whether recovery was created, and whether relocation
+   failed.
+8. `01_raw/logs/source_index.tsv`, persistence-object tables,
+   sample source/lifecycle/binding tables, and the candidate schedule: determine
+   whether a particular object is complete, HEAD/TAIL, metadata-only, bounded,
+   or failed.
 
-常见 disposition：
+Common dispositions:
 
-- `READY_FOR_ANALYSIS`：结构、manifest 和关键不变量有效，且没有导致降级处置的缺口；不代表未感染。
-- `ANALYZE_WITH_GAPS`：证据仍可分析，但必须在结论中说明缺口或边界。
-- `DIRECTORY_ONLY_UNSEALED`：目录内部可验证，但没有不可变外层归档边界。
-- `REJECT_OR_MANUAL_SALVAGE`：archive、schema、seal 或 transport 存在不安全错误，只能在副本上人工抢救，不能当作正常证据使用。
+- `READY_FOR_ANALYSIS`: structure, manifest, and critical invariants are valid,
+  and no gap requires downgraded handling. It does not mean the host is not
+  compromised.
+- `ANALYZE_WITH_GAPS`: evidence is still analyzable, but the conclusion must
+  describe the gaps or boundaries.
+- `DIRECTORY_ONLY_UNSEALED`: the inside of the directory is verifiable, but no
+  immutable outer-archive boundary exists.
+- `REJECT_OR_MANUAL_SALVAGE`: archive, schema, seal, or transport has an unsafe
+  error. It can only be manually salvaged on a copy and must not be treated as
+  normal evidence.
 
-Receipt 和 `.sha256` 由目标机生成，不是数字签名，也不能证明目标机内核或命令没有欺骗采集器。它们的主要用途是把下载后的 archive 与现场生成时的摘要绑定；更高保证需要独立可信采集链、签名、EDR/网络侧证据或离线镜像。
+The receipt and `.sha256` are generated by the target. They are not digital
+signatures and cannot prove that the target kernel or commands did not deceive
+the collector. Their primary use is to bind the downloaded archive to the digest
+created during on-host collection. Higher assurance requires an independently
+trusted acquisition chain, signatures, EDR/network-side evidence, or offline
+imaging.
 
-## 15. 构建与发布维护
+## 15. Build and release maintenance
 
-项目维护者可在 Windows PowerShell 中构建并运行不依赖 Linux `/proc` 的测试：
+Project maintainers can build on Windows PowerShell and run tests that do not
+depend on Linux `/proc`:
 
 ```powershell
 cd D:\Projects\LinuxIR-Collector
@@ -484,17 +720,24 @@ python .\build\build_release.py
 python .\tests\run_tests.py
 ```
 
-完整契约测试必须在 Linux 上运行；Windows 主机可直接使用 WSL：
+The full contract test suite must run on Linux. Windows users can use WSL
+directly:
 
 ```powershell
 wsl -e sh -lc "cd /mnt/d/Projects/LinuxIR-Collector && python3 tests/run_tests.py"
 ```
 
-GitHub Actions 会在 Ubuntu 上重复执行 shell 语法检查、确定性构建和完整测试。Windows 上显示为 `skipped` 的 POSIX `/proc`、进程组或 shell 故障注入测试，不能代替这一步。
+GitHub Actions repeats shell syntax checks, deterministic builds, and the full
+test suite on Ubuntu. POSIX `/proc`, process-group, or shell fault-injection
+tests shown as `skipped` on Windows cannot replace this step.
 
-构建脚本根据 `RELEASE`、schema 和模块源码生成 `dist` 现场脚本及 `release_manifest.json`。禁止直接编辑生成后的现场脚本。发布前至少应确认：
+The build script generates the on-host script in `dist` and
+`release_manifest.json` from `RELEASE`, schemas, and module source. Never edit
+the generated on-host script directly. Before releasing, confirm at least that:
 
-- `RELEASE`、包内 schema、collector/analyzer API 和产物文件名一致；
-- `dist/release_manifest.json` 中的 SHA-256 与最终部署文件一致；
-- shell 语法、自动化测试和可信工作站 analyzer 测试通过；
-- 源码仓库不包含现场证据包、密码、私钥、token、真实 IOC 敏感清单或导出的恶意样本。
+- `RELEASE`, in-package schema, collector/analyzer API, and artifact filename
+  agree.
+- The SHA-256 in `dist/release_manifest.json` matches the final deployed file.
+- Shell syntax, automated tests, and trusted-workstation analyzer tests pass.
+- The source repository contains no live evidence package, password, private
+  key, token, real sensitive IOC list, or exported malicious sample.
