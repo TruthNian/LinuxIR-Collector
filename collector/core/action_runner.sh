@@ -81,22 +81,26 @@ ir_action_finish() {
 }
 
 ir_export_action_worker_context() {
-    export IR_ROOT IR_ACTION_EVENTS IR_ACTION_RUNS IR_CURRENT_ACTION IR_CURRENT_ACTION_DIR
+    export IR_ROOT IR_PROCESS_RAW_RECOVERY_ROOT IR_ACTION_EVENTS IR_ACTION_RUNS IR_CURRENT_ACTION IR_CURRENT_ACTION_DIR
     export IR_CURRENT_ACTION_PHASE IR_CURRENT_ACTION_IMPACT IR_ACTION_START_EPOCH IR_ACTION_START_MONO
     export IR_ACTION_DEADLINE_MONO_SEC IR_ITEM_DEADLINE_MONO_SEC IR_ACTION_STATUS IR_ACTION_DETAIL
     export IR_ACTION_OUTPUT_COUNT IR_ACTION_OUTPUT_BYTES IR_PACKAGE_MUTABLE
+    export IR_EVIDENCE_BUDGET_ENFORCED
     export IR_GLOBAL_START_EPOCH IR_GLOBAL_START_MONO_SEC IR_GLOBAL_DEADLINE_MONO_SEC
-    export IR_BOOT_ID IR_BOOT_ID_SAFE IR_SELF_PATH IR_RELEASE_ID IR_SCHEMA_VERSION
+    export IR_BOOT_ID IR_BOOT_ID_SAFE IR_SELF_PATH IR_COLLECTOR_SOURCE_PATH IR_RELEASE_ID IR_SCHEMA_VERSION
     export IR_REQUIREMENT_INDEX_DIR
-    export PROFILE ASSET_LABEL CASE_ID LOOKBACK_DAYS DEEP_LOOKBACK_DAYS SENSITIVE
+    export PROFILE ASSET_LABEL CASE_ID LOOKBACK_DAYS DEEP_LOOKBACK_DAYS SENSITIVE REFERENCE_EPOCH
     export NO_HOST_ADVISORY NO_ARCHIVE TOOLBOX TOOLBOX_SHA256 PROBE PROBE_SHA256
     export IR_IOC_COUNT IR_OUTPUT_PARENT COLLECTION_ID POLICY_ID
     export GLOBAL_TIMEOUT_SEC ACTION_TIMEOUT_SEC MAX_PROCESS_COUNT MAX_NETNS_COUNT
     export MAX_PRIORITY_PROCESS_COUNT MAX_GLOBAL_FD_SCAN_PER_PROCESS MAX_FD_PER_PRIORITY_PROCESS
     export PRIORITY_NET_TABLE_TIMEOUT_SEC MAX_PRIORITY_NET_TABLE_BYTES
     export MAX_PRIORITY_NET_TRANSACTION_BYTES MAX_PRIORITY_NET_ACTION_BYTES
+    export NETWORK_COMMAND_TIMEOUT_SEC MAX_NETWORK_COMMAND_BYTES
     export MAX_MAPPING_SAMPLES_PER_PROCESS MAX_SINGLE_SAMPLE_BYTES SAMPLE_BUDGET_BYTES
     export SAMPLE_ITEM_TIMEOUT_SEC FILE_ITEM_TIMEOUT_SEC RAW_BUDGET_BYTES FINALIZE_RESERVE_BYTES
+    export FINALIZE_TIMEOUT_SEC MANIFEST_TIMEOUT_SEC MAX_MANIFEST_BYTES MAX_ARCHIVE_BYTES
+    export BOUNDED_STDERR_MAX_BYTES IR_BOUNDED_STDERR_MAX_BYTES EVIDENCE_BUDGET_GUARD_UNITS
     export MAX_CONFIG_FILE_BYTES MAX_PERSISTENCE_TREE_BYTES MAX_LOG_FILE_BYTES
     export MAX_HOME_METADATA_BYTES HOME_ROOT_TIMEOUT_SEC EXEC_MAPPING_SAMPLING
     export FILESYSTEM_ROOT_TIMEOUT_SEC MAX_FILE_CANDIDATES_PER_ROOT MAX_FILE_PRESERVES_PER_ROOT
@@ -237,6 +241,24 @@ ir_clear_active_action() {
     IR_ACTIVE_ACTION_WATCHDOG_PID=0
 }
 
+ir_action_watchdog_sleep_prepare() {
+    IR_ACTION_WATCHDOG_SLEEP=''
+    _ir_awsp_command=$(command -v sleep 2>/dev/null) || return 126
+    [ -n "$_ir_awsp_command" ] || return 126
+    "$_ir_awsp_command" 0 </dev/null >/dev/null 2>&1 || return 126
+    IR_ACTION_WATCHDOG_SLEEP=$_ir_awsp_command
+}
+
+ir_action_watchdog_error_write() {
+    _ir_awew_path=$1
+    _ir_awew_reason=$2
+    _ir_awew_rc=$3
+    {
+        printf 'reason\texit_code\n'
+        printf '%s\t%s\n' "$_ir_awew_reason" "$_ir_awew_rc"
+    } > "$_ir_awew_path"
+}
+
 ir_terminate_active_action() {
     if ir_active_action_identity_matches; then
         if [ "${IR_ACTIVE_ACTION_GROUP:-0}" -eq 1 ] && \
@@ -268,31 +290,55 @@ ir_run_action() {
     _ir_ra_func=$4
     ir_log "Action $_ir_ra_id"
     ir_action_begin "$_ir_ra_id" "$_ir_ra_phase" "$_ir_ra_impact" || ir_die "无法开始动作 $_ir_ra_id"
-    case $_ir_ra_phase in
-        BASELINE_COVERAGE|EVIDENCE_DIRECTED_EXPANSION)
-            if ir_global_time_exceeded; then
-                ir_set_action_status BOUNDED_TIME GLOBAL_DEADLINE_BEFORE_ACTION
-                ir_action_finish 0
-                return 0
-            fi
-            _ir_ra_bytes=$(ir_package_bytes 2>/dev/null) || _ir_ra_bytes=''
-            if [ -n "$_ir_ra_bytes" ] && [ "$_ir_ra_bytes" -ge "$RAW_BUDGET_BYTES" ]; then
-                ir_set_action_status BOUNDED_BYTES RAW_BUDGET_BEFORE_ACTION
-                ir_action_finish 0
-                return 0
-            fi
-            ;;
-    esac
+    if ir_global_time_exceeded; then
+        ir_set_action_status BOUNDED_TIME GLOBAL_DEADLINE_BEFORE_ACTION
+        ir_action_finish 0
+        return 0
+    fi
+    if [ "${IR_EVIDENCE_BUDGET_ENFORCED:-0}" = 1 ] && \
+       [ "$_ir_ra_phase" != PRESEAL_VALIDATION ] && \
+       [ -s "$IR_ROOT/00_case/evidence_budget_stop.flag" ]; then
+        ir_set_action_status BOUNDED_BYTES EVIDENCE_BUDGET_STOPPED_AFTER_VIOLATION
+        ir_action_finish 0
+        return 0
+    fi
+    if [ "${IR_EVIDENCE_BUDGET_ENFORCED:-0}" = 1 ] && \
+       [ "$_ir_ra_phase" != PRESEAL_VALIDATION ]; then
+        if ! ir_remaining_evidence_budget >/dev/null 2>&1; then
+            ir_set_action_status PARTIAL EVIDENCE_BUDGET_UNMEASURABLE
+            ir_action_finish 1
+            return 0
+        fi
+        if [ "${IR_EVIDENCE_REMAINING_BYTES:-0}" -le 0 ]; then
+            ir_set_action_status BOUNDED_BYTES "${IR_EVIDENCE_BUDGET_STATE:-RAW_BUDGET_EXHAUSTED}"
+            ir_action_finish 0
+            return 0
+        fi
+    fi
 
     _ir_ra_result="$IR_CURRENT_ACTION_DIR/worker_result.tsv"
     _ir_ra_state="$IR_CURRENT_ACTION_DIR/worker_state.tsv"
     _ir_ra_timeout_flag="$IR_CURRENT_ACTION_DIR/worker_timeout.flag"
+    _ir_ra_watchdog_error_flag="$IR_CURRENT_ACTION_DIR/worker_watchdog_error.tsv"
     _ir_ra_ready="$IR_CURRENT_ACTION_DIR/worker_ready.tsv"
     _ir_ra_go="$IR_CURRENT_ACTION_DIR/worker_go.raw"
     rm -f -- "$_ir_ra_result" "$_ir_ra_state" "$_ir_ra_timeout_flag" \
-        "$_ir_ra_ready" "$_ir_ra_go" 2>/dev/null || :
+        "$_ir_ra_watchdog_error_flag" "$_ir_ra_ready" "$_ir_ra_go" 2>/dev/null || :
+    if ! ir_action_watchdog_sleep_prepare; then
+        ir_action_watchdog_error_write "$_ir_ra_watchdog_error_flag" \
+            SLEEP_PREFLIGHT_FAILED 126 || :
+        [ ! -f "$_ir_ra_watchdog_error_flag" ] || \
+            ir_record_output "${_ir_ra_watchdog_error_flag#"$IR_ROOT"/}"
+        ir_set_action_status ERROR ACTION_WATCHDOG_PREREQUISITE_FAILED
+        ir_action_finish 126
+        _ir_ra_after_bytes=$(ir_package_bytes 2>/dev/null) || _ir_ra_after_bytes=UNKNOWN
+        printf '%s\t%s\t%s\n' "$_ir_ra_id" "$_ir_ra_after_bytes" "$(ir_now_epoch)" >> "$IR_ROOT/00_case/budget_checkpoints.tsv"
+        return 0
+    fi
+    _ir_ra_sleep_command=$IR_ACTION_WATCHDOG_SLEEP
     _ir_ra_group=0
     _ir_ra_startup_failure=0
+    _ir_ra_watchdog_failure=0
     if [ "${IR_CAN_REEXEC_ACTION_WORKER:-0}" -eq 1 ] && [ -r "${IR_SELF_PATH:-}" ] && \
        command -v setsid >/dev/null 2>&1; then
         ir_export_action_worker_context
@@ -332,9 +378,16 @@ ir_run_action() {
         while [ ! -r "$_ir_ra_ready" ] && [ "$_ir_ra_ready_attempt" -lt 20 ] && \
               kill -0 "$_ir_ra_pid" 2>/dev/null; do
             _ir_ra_ready_attempt=$((_ir_ra_ready_attempt + 1))
-            sleep 0.05 2>/dev/null || sleep 1
+            if ! "$_ir_ra_sleep_command" 0.05 2>/dev/null; then
+                _ir_ra_startup_failure=1
+                _ir_ra_watchdog_failure=1
+                ir_action_watchdog_error_write "$_ir_ra_watchdog_error_flag" \
+                    SLEEP_RUNTIME_FAILED 126 || :
+                break
+            fi
         done
-        if ir_action_worker_ready_read "$_ir_ra_ready" && \
+        if [ "$_ir_ra_watchdog_failure" -eq 0 ] && \
+           ir_action_worker_ready_read "$_ir_ra_ready" && \
            [ "$IR_WORKER_READY_PID" = "$_ir_ra_pid" ] && \
            [ "$IR_WORKER_READY_PGID" = "$_ir_ra_pid" ] && \
            [ "$IR_WORKER_READY_SESSION" = "$_ir_ra_pid" ]; then
@@ -345,7 +398,7 @@ ir_run_action() {
             _ir_ra_startup_failure=1
             _ir_ra_tree=$(ir_process_tree_pids "$_ir_ra_pid" 2>/dev/null) || _ir_ra_tree=$_ir_ra_pid
             ir_signal_pid_list TERM $_ir_ra_tree
-            sleep 1
+            "$_ir_ra_sleep_command" 1 2>/dev/null || :
             ir_signal_pid_list KILL $_ir_ra_tree
         fi
         if [ "$_ir_ra_startup_failure" -eq 0 ]; then
@@ -354,7 +407,7 @@ ir_run_action() {
                     _ir_ra_startup_failure=1
                     _ir_ra_tree=$(ir_process_tree_pids "$_ir_ra_pid" 2>/dev/null) || _ir_ra_tree=$_ir_ra_pid
                     ir_signal_pid_list TERM $_ir_ra_tree
-                    sleep 0.05 2>/dev/null || :
+                    "$_ir_ra_sleep_command" 0.05 2>/dev/null || :
                     ir_signal_pid_list KILL $_ir_ra_tree
                 fi
         fi
@@ -364,10 +417,18 @@ ir_run_action() {
     if [ "$_ir_ra_startup_failure" -eq 1 ]; then
         wait "$_ir_ra_pid" 2>/dev/null || :
         ir_clear_active_action
-        ir_set_action_status ERROR WORKER_READY_TIMEOUT
-        ir_action_finish 1
+        if [ "$_ir_ra_watchdog_failure" -eq 1 ]; then
+            [ ! -f "$_ir_ra_watchdog_error_flag" ] || \
+                ir_record_output "${_ir_ra_watchdog_error_flag#"$IR_ROOT"/}"
+            ir_set_action_status ERROR ACTION_WATCHDOG_RUNTIME_FAILED
+            ir_action_finish 126
+        else
+            ir_set_action_status ERROR WORKER_READY_TIMEOUT
+            ir_action_finish 1
+        fi
         _ir_ra_after_bytes=$(ir_package_bytes 2>/dev/null) || _ir_ra_after_bytes=UNKNOWN
         printf '%s\t%s\t%s\n' "$_ir_ra_id" "$_ir_ra_after_bytes" "$(ir_now_epoch)" >> "$IR_ROOT/00_case/budget_checkpoints.tsv"
+        [ "$_ir_ra_watchdog_failure" -eq 1 ] && return 0
         return 1
     fi
 
@@ -384,7 +445,7 @@ ir_run_action() {
             printf '%s\n' "$_ir_ra_tree" > "$IR_CURRENT_ACTION_DIR/worker_timeout_pids.raw"
             ir_signal_pid_list TERM $_ir_ra_tree
         fi
-        sleep 0.05 2>/dev/null || :
+        "$_ir_ra_sleep_command" 0.05 2>/dev/null || :
         if [ "$_ir_ra_group" -eq 1 ]; then
             kill -KILL "-$_ir_ra_pid" 2>/dev/null || :
             ir_wait_process_group_quiescent "$_ir_ra_pid" "$IR_ACTIVE_ACTION_SESSION_ID" 20 || :
@@ -401,14 +462,23 @@ ir_run_action() {
         fi
     else
         (
+            set +e
             _ir_aw_sleep_pid=''
             trap '[ -n "${_ir_aw_sleep_pid:-}" ] && kill "$_ir_aw_sleep_pid" 2>/dev/null || :; exit 0' HUP INT TERM
-            sleep "$_ir_ra_seconds" &
+            "$_ir_ra_sleep_command" "$_ir_ra_seconds" &
             _ir_aw_sleep_pid=$!
-            wait "$_ir_aw_sleep_pid" || exit 0
+            if wait "$_ir_aw_sleep_pid"; then
+                _ir_aw_state=TIMEOUT
+                _ir_aw_sleep_rc=0
+            else
+                _ir_aw_sleep_rc=$?
+                _ir_aw_state=WATCHDOG_ERROR
+                ir_action_watchdog_error_write "$_ir_ra_watchdog_error_flag" \
+                    SLEEP_RUNTIME_FAILED "$_ir_aw_sleep_rc" || :
+            fi
             if { [ "$_ir_ra_group" -eq 1 ] && ir_process_group_has_live_members "$_ir_ra_pid" "$IR_ACTIVE_ACTION_SESSION_ID"; } || \
                { [ "$_ir_ra_group" -ne 1 ] && kill -0 "$_ir_ra_pid" 2>/dev/null; }; then
-                : > "$_ir_ra_timeout_flag"
+                [ "$_ir_aw_state" != TIMEOUT ] || : > "$_ir_ra_timeout_flag"
                 _ir_aw_tree=''
                 if [ "$_ir_ra_group" -eq 1 ]; then
                     printf 'PGID:%s\n' "$_ir_ra_pid" > "$IR_CURRENT_ACTION_DIR/worker_timeout_pids.raw"
@@ -418,7 +488,7 @@ ir_run_action() {
                     printf '%s\n' "$_ir_aw_tree" > "$IR_CURRENT_ACTION_DIR/worker_timeout_pids.raw"
                     ir_signal_pid_list TERM $_ir_aw_tree
                 fi
-                sleep 0.05 2>/dev/null || :
+                "$_ir_ra_sleep_command" 0.05 2>/dev/null || :
                 if [ "$_ir_ra_group" -eq 1 ]; then
                     kill -KILL "-$_ir_ra_pid" 2>/dev/null || :
                     ir_wait_process_group_quiescent "$_ir_ra_pid" "$IR_ACTIVE_ACTION_SESSION_ID" 20 || :
@@ -434,6 +504,8 @@ ir_run_action() {
                     done
                 fi
             fi
+            [ "$_ir_aw_state" != WATCHDOG_ERROR ] || exit 126
+            exit 0
         ) </dev/null >/dev/null 2>&1 &
         _ir_ra_watchdog=$!
         IR_ACTIVE_ACTION_WATCHDOG_PID=$_ir_ra_watchdog
@@ -444,7 +516,8 @@ ir_run_action() {
         _ir_ra_rc=$?
     fi
     _ir_ra_residual_group=0
-    if [ "$_ir_ra_group" -eq 1 ] && [ ! -f "$_ir_ra_timeout_flag" ]; then
+    if [ "$_ir_ra_group" -eq 1 ] && [ ! -f "$_ir_ra_timeout_flag" ] && \
+       [ ! -f "$_ir_ra_watchdog_error_flag" ]; then
         _ir_ra_residual_pids=$(ir_process_group_pids "$_ir_ra_pid" 2>/dev/null) || _ir_ra_residual_pids=''
         if [ -n "$_ir_ra_residual_pids" ]; then
             _ir_ra_residual_group=1
@@ -460,7 +533,7 @@ ir_run_action() {
                 [ "$_ir_ra_residual_session" = "$IR_ACTIVE_ACTION_SESSION_ID" ] || continue
                 kill -TERM "$_ir_ra_residual_pid" 2>/dev/null || :
             done
-            sleep 0.05 2>/dev/null || :
+            "$_ir_ra_sleep_command" 0.05 2>/dev/null || :
             for _ir_ra_residual_pid in $_ir_ra_residual_pids; do
                 _ir_ra_residual_session=$(ir_proc_session "$_ir_ra_residual_pid" 2>/dev/null) || continue
                 [ "$_ir_ra_residual_session" = "$IR_ACTIVE_ACTION_SESSION_ID" ] || continue
@@ -469,18 +542,41 @@ ir_run_action() {
             ir_wait_process_group_quiescent "$_ir_ra_pid" "$IR_ACTIVE_ACTION_SESSION_ID" 20 || :
         fi
     fi
+    _ir_ra_watchdog_rc=0
+    _ir_ra_watchdog_cancelled=0
     if [ -n "${_ir_ra_watchdog:-}" ]; then
-        if [ -f "$_ir_ra_timeout_flag" ]; then
+        if [ -f "$_ir_ra_timeout_flag" ] || [ -f "$_ir_ra_watchdog_error_flag" ]; then
             # The worker shell can exit on TERM before its descendants. Wait
             # for the watchdog's captured-tree KILL phase to finish.
             :
         else
+            _ir_ra_watchdog_cancelled=1
             kill -TERM "$_ir_ra_watchdog" 2>/dev/null || :
         fi
-        wait "$_ir_ra_watchdog" 2>/dev/null || :
+        if wait "$_ir_ra_watchdog" 2>/dev/null; then
+            _ir_ra_watchdog_rc=0
+        else
+            _ir_ra_watchdog_rc=$?
+        fi
     fi
     ir_clear_active_action
-    if [ -f "$_ir_ra_timeout_flag" ]; then
+    if [ -f "$_ir_ra_watchdog_error_flag" ] || \
+       { [ "$_ir_ra_watchdog_cancelled" -eq 0 ] && [ "$_ir_ra_watchdog_rc" -ne 0 ]; }; then
+        rm -f -- "$_ir_ra_timeout_flag" 2>/dev/null || :
+        if [ ! -f "$_ir_ra_watchdog_error_flag" ]; then
+            ir_action_watchdog_error_write "$_ir_ra_watchdog_error_flag" \
+                WATCHDOG_PROCESS_FAILED "$_ir_ra_watchdog_rc" || :
+        fi
+        [ ! -f "$_ir_ra_watchdog_error_flag" ] || \
+            ir_record_output "${_ir_ra_watchdog_error_flag#"$IR_ROOT"/}"
+        IR_ACTION_OUTPUT_COUNT=0
+        while IFS= read -r _ir_ra_artifact_ref || [ -n "$_ir_ra_artifact_ref" ]; do
+            IR_ACTION_OUTPUT_COUNT=$((IR_ACTION_OUTPUT_COUNT + 1))
+        done < "$IR_CURRENT_ACTION_DIR/artifact_refs.txt"
+        ir_set_action_status ERROR ACTION_WATCHDOG_RUNTIME_FAILED
+        _ir_ra_rc=126
+        ir_reconcile_runtime_counters_from_ledgers
+    elif [ -f "$_ir_ra_timeout_flag" ]; then
         rm -f -- "$_ir_ra_timeout_flag" 2>/dev/null || :
         IR_ACTION_OUTPUT_COUNT=0
         while IFS= read -r _ir_ra_artifact_ref || [ -n "$_ir_ra_artifact_ref" ]; do
@@ -539,6 +635,23 @@ ir_run_action() {
         ir_set_action_status ERROR WORKER_RESULT_MISSING
         _ir_ra_rc=1
         ir_reconcile_runtime_counters_from_ledgers
+    fi
+    if [ "${IR_EVIDENCE_BUDGET_ENFORCED:-0}" = 1 ] && \
+       ! ir_evidence_budget_postwrite_check; then
+        _ir_ra_budget_detail=${IR_EVIDENCE_POSTWRITE_STATE:-UNAVAILABLE}
+        printf '%s\t%s\n' "$_ir_ra_id" "$_ir_ra_budget_detail" \
+            > "$IR_ROOT/00_case/evidence_budget_stop.flag" 2>/dev/null || :
+        case $_ir_ra_budget_detail in
+            RAW_BUDGET_EXCEEDED|FINALIZE_RESERVE_CONSUMED)
+                ir_set_action_status BOUNDED_BYTES EVIDENCE_BUDGET_${_ir_ra_budget_detail}
+                [ "$_ir_ra_rc" -eq 124 ] || [ "$_ir_ra_rc" -eq 126 ] || _ir_ra_rc=125
+                ;;
+            *)
+                ir_set_action_status PARTIAL EVIDENCE_BUDGET_UNMEASURABLE
+                [ "$_ir_ra_rc" -eq 124 ] || [ "$_ir_ra_rc" -eq 126 ] || _ir_ra_rc=1
+                ;;
+        esac
+        IR_ADVISORY_PARTIAL=$((IR_ADVISORY_PARTIAL + 1))
     fi
     ir_refresh_sample_budget_from_artifacts 2>/dev/null || :
     ir_action_finish "$_ir_ra_rc"

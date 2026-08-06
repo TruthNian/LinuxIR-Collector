@@ -1,6 +1,9 @@
 # Persistence acquisition is object-oriented: every encountered object receives
 # an immutable locator, metadata, a selection outcome, and (when selected) its
-# own bounded representation.  No threat keywords or product names are used.
+# own bounded representation. Object content is never reused from metadata
+# identity alone. Successfully acquired strong source roots may be recorded as
+# path aliases and skipped as duplicate namespaces. No threat keywords or
+# product names are used.
 
 ir_persistence_limits() {
     case $PROFILE in
@@ -48,6 +51,7 @@ ir_write_persistence_helper() {
     cat > "$_ir_ph_path" <<'IR_PERSISTENCE_HELPER'
 #!/bin/sh
 set -u
+[ "$#" -eq 12 ] || exit 64
 source_id=$1
 out_dir=$2
 object_index=$3
@@ -61,6 +65,165 @@ shift 9
 max_file_bytes=$1
 sensitive=$2
 source_path=$3
+
+portable_identity() {
+    pi_path=$1
+    pi_follow=$2
+    pi_value=''
+    if command -v stat >/dev/null 2>&1; then
+        if [ "$pi_follow" = 1 ]; then
+            pi_value=$(stat -Lc '%d:%i:%s:%Y:%f' -- "$pi_path" 2>/dev/null) || \
+                pi_value=$(stat -L -c '%d:%i:%s:%Y:%f' "$pi_path" 2>/dev/null) || pi_value=''
+        else
+            pi_value=$(stat -c '%d:%i:%s:%Y:%f' -- "$pi_path" 2>/dev/null) || \
+                pi_value=$(stat -c '%d:%i:%s:%Y:%f' "$pi_path" 2>/dev/null) || pi_value=''
+        fi
+        if [ -n "$pi_value" ]; then
+            pi_saved_ifs=$IFS
+            IFS=:
+            set -- $pi_value
+            IFS=$pi_saved_ifs
+            if [ "$#" -eq 5 ]; then
+                pi_valid=1
+                case ${1-} in ''|*[!0-9]*) pi_valid=0 ;; esac
+                case ${2-} in ''|*[!0-9]*) pi_valid=0 ;; esac
+                case ${3-} in ''|*[!0-9]*) pi_valid=0 ;; esac
+                case ${4-} in ''|*[!0-9-]*) pi_valid=0 ;; esac
+                case ${5-} in ''|*[!0-9A-Fa-f]*) pi_valid=0 ;; esac
+                if [ "$pi_valid" -eq 1 ]; then
+                    printf 'GNU_STAT_FORMAT|STRONG|%s:GNU_STAT_FORMAT:STRONG:NONE\n' "$pi_value"
+                    return 0
+                fi
+            fi
+        fi
+    fi
+    pi_line=''
+    if command -v ls >/dev/null 2>&1; then
+        if [ "$pi_follow" = 1 ]; then
+            pi_line=$(LC_ALL=C ls -Llnid -- "$pi_path" 2>/dev/null) || \
+                pi_line=$(LC_ALL=C ls -Llnid "$pi_path" 2>/dev/null) || pi_line=''
+        else
+            pi_line=$(LC_ALL=C ls -lnid -- "$pi_path" 2>/dev/null) || \
+                pi_line=$(LC_ALL=C ls -lnid "$pi_path" 2>/dev/null) || pi_line=''
+        fi
+    fi
+    if [ -n "$pi_line" ]; then
+        set -- $pi_line
+        pi_inode=${1:-UNKNOWN}
+        pi_size=${6:-UNKNOWN}
+        case $pi_inode:$pi_size in
+            *[!0-9:]*) ;;
+            *)
+                printf 'LS_LNI|WEAK|UNKNOWN:%s:%s:UNKNOWN:UNKNOWN:LS_LNI:WEAK:NONE\n' \
+                    "$pi_inode" "$pi_size"
+                return 0
+                ;;
+        esac
+    fi
+    if [ -f "$pi_path" ] && [ -r "$pi_path" ] && command -v wc >/dev/null 2>&1; then
+        pi_size=$(wc -c < "$pi_path" 2>/dev/null) || pi_size=''
+        case $pi_size in
+            ''|*[!0-9]*) ;;
+            *)
+                printf 'WC_C|WEAK|UNKNOWN:UNKNOWN:%s:UNKNOWN:UNKNOWN:WC_C:WEAK:NONE\n' "$pi_size"
+                return 0
+            ;;
+        esac
+    fi
+    if [ -f "$pi_path" ] && [ -r "$pi_path" ] && command -v cksum >/dev/null 2>&1; then
+        pi_cksum=$(cksum "$pi_path" 2>/dev/null) || pi_cksum=''
+        set -- $pi_cksum
+        pi_size=${2:-UNKNOWN}
+        case $pi_size in
+            ''|*[!0-9]*) ;;
+            *)
+                printf 'CKSUM_LENGTH|WEAK|UNKNOWN:UNKNOWN:%s:UNKNOWN:UNKNOWN:CKSUM_LENGTH:WEAK:NONE\n' "$pi_size"
+                return 0
+                ;;
+        esac
+    fi
+    if [ -r "$pi_path" ]; then
+        printf 'READABLE_ONLY|LOCATOR_ONLY|UNKNOWN:UNKNOWN:UNKNOWN:UNKNOWN:UNKNOWN:READABLE_ONLY:LOCATOR_ONLY:NONE\n'
+        return 0
+    fi
+    return 1
+}
+
+file_bytes() {
+    fb_path=$1
+    fb_record=$(portable_identity "$fb_path" 1 2>/dev/null) || fb_record=''
+    if [ -n "$fb_record" ]; then
+        fb_saved_ifs=$IFS
+        IFS='|'
+        set -- $fb_record
+        IFS=$fb_saved_ifs
+        fb_identity=${3:-UNAVAILABLE}
+        fb_saved_ifs=$IFS
+        IFS=:
+        set -- $fb_identity
+        IFS=$fb_saved_ifs
+        fb_size=${3:-UNKNOWN}
+        case $fb_size in ''|*[!0-9]*) ;; *) printf '%s\n' "$fb_size"; return 0 ;; esac
+    fi
+    if command -v wc >/dev/null 2>&1; then
+        fb_size=$(wc -c < "$fb_path" 2>/dev/null) || fb_size=''
+        case $fb_size in ''|*[!0-9]*) ;; *) printf '%s\n' "$fb_size"; return 0 ;; esac
+    fi
+    if command -v cksum >/dev/null 2>&1; then
+        fb_cksum=$(cksum "$fb_path" 2>/dev/null) || fb_cksum=''
+        set -- $fb_cksum
+        fb_size=${2:-UNKNOWN}
+        case $fb_size in ''|*[!0-9]*) ;; *) printf '%s\n' "$fb_size"; return 0 ;; esac
+    fi
+    return 1
+}
+
+copy_prefix_exact() {
+    cpe_source=$1
+    cpe_destination=$2
+    cpe_bytes=$3
+    case $cpe_bytes in ''|*[!0-9]*) return 2 ;; esac
+    if [ "$cpe_bytes" -eq 0 ]; then
+        : > "$cpe_destination"
+        return $?
+    fi
+    if command -v head >/dev/null 2>&1; then
+        if head -c "$cpe_bytes" "$cpe_source" > "$cpe_destination" 2>/dev/null; then
+            return 0
+        fi
+        rm -f "$cpe_destination" 2>/dev/null || :
+    fi
+    if command -v dd >/dev/null 2>&1; then
+        dd if="$cpe_source" of="$cpe_destination" bs="$cpe_bytes" count=1 2>/dev/null
+        return $?
+    fi
+    return 127
+}
+
+copy_tail_exact() {
+    cte_source=$1
+    cte_destination=$2
+    cte_size=$3
+    cte_bytes=$4
+    case $cte_size:$cte_bytes in *[!0-9:]*) return 2 ;; esac
+    if [ "$cte_bytes" -eq 0 ]; then
+        : > "$cte_destination"
+        return $?
+    fi
+    if command -v tail >/dev/null 2>&1; then
+        if tail -c "$cte_bytes" "$cte_source" > "$cte_destination" 2>/dev/null; then
+            return 0
+        fi
+        rm -f "$cte_destination" 2>/dev/null || :
+    fi
+    if command -v dd >/dev/null 2>&1; then
+        cte_skip=$((cte_size - cte_bytes))
+        [ "$cte_skip" -ge 0 ] || cte_skip=0
+        dd if="$cte_source" of="$cte_destination" bs=1 skip="$cte_skip" count="$cte_bytes" 2>/dev/null
+        return $?
+    fi
+    return 127
+}
 
 path_hex=UNAVAILABLE
 if command -v od >/dev/null 2>&1; then
@@ -94,9 +257,9 @@ source_count=$((source_count + 1))
 global_count=$((global_count + 1))
 object_id=$(printf '%s_obj_%08d' "$source_id" "$source_count")
 locator="$out_dir/${object_id}.path.raw"
-printf '%s' "$source_path" > "$locator" 2>/dev/null || :
+printf '%s' "$source_path" > "$locator" 2>/dev/null || exit 74
 locator_ref="01_raw/persistence/objects/${object_id}.path.raw"
-printf '%s\n' "$locator_ref" >> "$artifact_list"
+printf '%s\n' "$locator_ref" >> "$artifact_list" || exit 74
 
 object_type=OTHER
 if [ -L "$source_path" ]; then
@@ -116,18 +279,28 @@ elif [ -c "$source_path" ]; then
 fi
 
 identity=UNAVAILABLE
-if command -v stat >/dev/null 2>&1; then
-    identity=$(stat -c '%d:%i:%s:%Y:%f' -- "$source_path" 2>/dev/null) || identity=UNAVAILABLE
+identity_provider=NONE
+identity_strength=UNAVAILABLE
+identity_record=$(portable_identity "$source_path" 0 2>/dev/null) || identity_record=''
+if [ -n "$identity_record" ]; then
+    old_ifs=$IFS
+    IFS='|'
+    set -- $identity_record
+    IFS=$old_ifs
+    identity_provider=${1:-NONE}
+    identity_strength=${2:-UNAVAILABLE}
+    identity=${3:-UNAVAILABLE}
 fi
-size=0
+size=UNKNOWN
+size_known=0
 if [ "$identity" != UNAVAILABLE ]; then
     old_ifs=$IFS
     IFS=:
     set -- $identity
     IFS=$old_ifs
-    size=${3:-0}
+    size=${3:-UNKNOWN}
 fi
-case $size in ''|*[!0-9]*) size=0 ;; esac
+case $size in ''|*[!0-9]*) size=UNKNOWN ;; *) size_known=1 ;; esac
 
 decision=INVENTORY_ONLY_NONREGULAR
 status=SUCCESS
@@ -138,12 +311,27 @@ gap_reason=NONE
 
 if [ "$object_type" = SYMLINK ]; then
     target="$out_dir/${object_id}.symlink_target.raw"
-    if command -v readlink >/dev/null 2>&1 && readlink -n -- "$source_path" > "$target" 2>/dev/null; then
+    symlink_target_state=FAILED
+    if command -v readlink >/dev/null 2>&1; then
+        if readlink -n -- "$source_path" > "$target" 2>/dev/null || \
+           readlink -n "$source_path" > "$target" 2>/dev/null; then
+            symlink_target_state=RAW
+        elif readlink -- "$source_path" > "$target" 2>/dev/null || \
+             readlink "$source_path" > "$target" 2>/dev/null; then
+            symlink_target_state=LINE_TERMINATED
+        fi
+    fi
+    if [ "$symlink_target_state" != FAILED ]; then
         target_ref="01_raw/persistence/objects/${object_id}.symlink_target.raw"
         artifact_refs="${artifact_refs},${target_ref}"
-        printf '%s\n' "$target_ref" >> "$artifact_list"
+        printf '%s\n' "$target_ref" >> "$artifact_list" || exit 74
         decision=SELECTED_SYMLINK_TARGET
         representation=SYMLINK_TARGET
+        if [ "$symlink_target_state" = LINE_TERMINATED ]; then
+            status=PARTIAL
+            representation=SYMLINK_TARGET_LINE_TERMINATED
+            gap_reason=READLINK_RAW_MODE_UNAVAILABLE
+        fi
     else
         status=PARTIAL
         gap_reason=READLINK_FAILED
@@ -162,6 +350,13 @@ elif [ "$object_type" = REGULAR_FILE ]; then
         status=BOUNDED_COUNT
         representation=INVENTORY_ONLY
         gap_reason=SOURCE_OBJECT_LIMIT
+        source_omitted=$((source_omitted + 1))
+        global_omitted=$((global_omitted + 1))
+    elif [ "$size_known" -ne 1 ]; then
+        decision=NOT_SELECTED_SIZE_UNAVAILABLE
+        status=PARTIAL
+        representation=INVENTORY_ONLY
+        gap_reason=SAFE_COPY_BOUND_UNAVAILABLE
         source_omitted=$((source_omitted + 1))
         global_omitted=$((global_omitted + 1))
     else
@@ -187,52 +382,76 @@ elif [ "$object_type" = REGULAR_FILE ]; then
             global_omitted=$((global_omitted + 1))
         elif [ "$representation" = COMPLETE ]; then
             content="$out_dir/${object_id}.content.raw"
-            if command -v dd >/dev/null 2>&1 && dd if="$source_path" of="$content" bs=1048576 2>/dev/null; then
+            if copy_prefix_exact "$source_path" "$content" "$size"; then
+                actual=$(file_bytes "$content" 2>/dev/null) || actual=UNKNOWN
+            else
+                actual=$(file_bytes "$content" 2>/dev/null) || actual=UNKNOWN
+                status=PARTIAL
+                representation=PARTIAL_CONTENT
+                gap_reason=CONTENT_READ_FAILED
+            fi
+            case $actual in ''|*[!0-9]*) actual=UNKNOWN ;; esac
+            if [ "$actual" != UNKNOWN ]; then
                 content_ref="01_raw/persistence/objects/${object_id}.content.raw"
                 artifact_refs="${artifact_refs},${content_ref}"
-                printf '%s\n' "$content_ref" >> "$artifact_list"
-                source_bytes=$((source_bytes + size))
-                global_bytes=$((global_bytes + size))
-                source_selected=$((source_selected + 1))
-                global_selected=$((global_selected + 1))
-            else
-                rm -f -- "$content" 2>/dev/null || :
-                status=PARTIAL
-                representation=INVENTORY_ONLY
-                gap_reason=CONTENT_READ_FAILED
-                source_omitted=$((source_omitted + 1))
-                global_omitted=$((global_omitted + 1))
-            fi
-        else
-            block=1048576
-            half=$((max_file_bytes / 2))
-            blocks=$(((half + block - 1) / block))
-            [ "$blocks" -gt 0 ] || blocks=1
-            total_blocks=$(((size + block - 1) / block))
-            skip=$((total_blocks - blocks))
-            [ "$skip" -ge 0 ] || skip=0
-            prefix="$out_dir/${object_id}.prefix.raw"
-            tail="$out_dir/${object_id}.tail.raw"
-            if command -v dd >/dev/null 2>&1 && \
-               dd if="$source_path" of="$prefix" bs="$block" count="$blocks" 2>/dev/null && \
-               dd if="$source_path" of="$tail" bs="$block" skip="$skip" count="$blocks" 2>/dev/null; then
-                prefix_ref="01_raw/persistence/objects/${object_id}.prefix.raw"
-                tail_ref="01_raw/persistence/objects/${object_id}.tail.raw"
-                artifact_refs="${artifact_refs},${prefix_ref},${tail_ref}"
-                printf '%s\n%s\n' "$prefix_ref" "$tail_ref" >> "$artifact_list"
-                actual_prefix=$(wc -c < "$prefix" 2>/dev/null || printf '0')
-                actual_tail=$(wc -c < "$tail" 2>/dev/null || printf '0')
-                case $actual_prefix in ''|*[!0-9]*) actual_prefix=0 ;; esac
-                case $actual_tail in ''|*[!0-9]*) actual_tail=0 ;; esac
-                actual=$((actual_prefix + actual_tail))
+                printf '%s\n' "$content_ref" >> "$artifact_list" || exit 74
                 source_bytes=$((source_bytes + actual))
                 global_bytes=$((global_bytes + actual))
                 source_selected=$((source_selected + 1))
                 global_selected=$((global_selected + 1))
-                status=BOUNDED_BYTES
-                gap_reason=SOURCE_EXCEEDS_PER_FILE_LIMIT
+                if [ "$actual" -ne "$size" ]; then
+                    status=PARTIAL
+                    representation=PARTIAL_CONTENT
+                    gap_reason=CONTENT_SIZE_MISMATCH
+                fi
             else
-                rm -f -- "$prefix" "$tail" 2>/dev/null || :
+                rm -f "$content" 2>/dev/null || :
+                status=PARTIAL
+                representation=INVENTORY_ONLY
+                gap_reason=CAPTURED_SIZE_UNAVAILABLE
+                source_omitted=$((source_omitted + 1))
+                global_omitted=$((global_omitted + 1))
+            fi
+        else
+            prefix_bytes=$((max_file_bytes / 2))
+            tail_bytes=$((max_file_bytes - prefix_bytes))
+            prefix="$out_dir/${object_id}.prefix.raw"
+            tail="$out_dir/${object_id}.tail.raw"
+            if copy_prefix_exact "$source_path" "$prefix" "$prefix_bytes" && \
+               copy_tail_exact "$source_path" "$tail" "$size" "$tail_bytes"; then
+                prefix_ref="01_raw/persistence/objects/${object_id}.prefix.raw"
+                tail_ref="01_raw/persistence/objects/${object_id}.tail.raw"
+                artifact_refs="${artifact_refs},${prefix_ref},${tail_ref}"
+                printf '%s\n%s\n' "$prefix_ref" "$tail_ref" >> "$artifact_list" || exit 74
+                actual_prefix=$(file_bytes "$prefix" 2>/dev/null) || actual_prefix=UNKNOWN
+                actual_tail=$(file_bytes "$tail" 2>/dev/null) || actual_tail=UNKNOWN
+                case $actual_prefix:$actual_tail in
+                    *[!0-9:]*) actual=UNKNOWN ;;
+                    *) actual=$((actual_prefix + actual_tail)) ;;
+                esac
+                if [ "$actual" = UNKNOWN ]; then
+                    status=PARTIAL
+                    representation=PARTIAL_HEAD_TAIL
+                    gap_reason=CAPTURED_SIZE_UNAVAILABLE
+                    source_omitted=$((source_omitted + 1))
+                    global_omitted=$((global_omitted + 1))
+                    actual=0
+                elif [ "$actual" -ne "$max_file_bytes" ]; then
+                    status=PARTIAL
+                    representation=PARTIAL_HEAD_TAIL
+                    gap_reason=SEGMENT_SIZE_MISMATCH
+                    source_omitted=$((source_omitted + 1))
+                    global_omitted=$((global_omitted + 1))
+                else
+                    status=BOUNDED_BYTES
+                    gap_reason=SOURCE_EXCEEDS_PER_FILE_LIMIT
+                fi
+                source_bytes=$((source_bytes + actual))
+                global_bytes=$((global_bytes + actual))
+                source_selected=$((source_selected + 1))
+                global_selected=$((global_selected + 1))
+            else
+                rm -f "$prefix" "$tail" 2>/dev/null || :
                 status=PARTIAL
                 representation=INVENTORY_ONLY
                 gap_reason=SEGMENT_READ_FAILED
@@ -244,23 +463,35 @@ elif [ "$object_type" = REGULAR_FILE ]; then
 fi
 
 post_identity=UNAVAILABLE
-if command -v stat >/dev/null 2>&1; then
-    post_identity=$(stat -c '%d:%i:%s:%Y:%f' -- "$source_path" 2>/dev/null) || post_identity=UNAVAILABLE
+post_record=$(portable_identity "$source_path" 0 2>/dev/null) || post_record=''
+if [ -n "$post_record" ]; then
+    old_ifs=$IFS
+    IFS='|'
+    set -- $post_record
+    IFS=$old_ifs
+    post_identity=${3:-UNAVAILABLE}
 fi
-if [ "$identity" != UNAVAILABLE ] && [ "$post_identity" != "$identity" ]; then
-    status=CHANGED_DURING_READ
-    gap_reason=SOURCE_IDENTITY_CHANGED
+if [ "$identity" != UNAVAILABLE ]; then
+    if [ "$post_identity" = UNAVAILABLE ]; then
+        status=PARTIAL
+        gap_reason=POST_IDENTITY_UNAVAILABLE
+    elif [ "$post_identity" != "$identity" ]; then
+        status=CHANGED_DURING_READ
+        gap_reason=SOURCE_IDENTITY_CHANGED
+    fi
 fi
-
-printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
     "$object_id" "$source_id" "$object_type" "$path_hex" "$locator_ref" \
-    "$identity" "$post_identity" "$decision" "$status" "$representation" \
-    "$target_ref" "$artifact_refs" "$gap_reason" >> "$object_index"
+    "$identity" "$post_identity" "$identity_provider" "$identity_strength" \
+    "$decision" "$status" "$representation" \
+    "$target_ref" "$artifact_refs" "$gap_reason" >> "$object_index" || exit 74
 
 tmp_state="${source_state}.tmp.$$"
-printf '%s %s %s %s\n' "$source_count" "$source_bytes" "$source_selected" "$source_omitted" > "$tmp_state" && mv -- "$tmp_state" "$source_state"
+printf '%s %s %s %s\n' "$source_count" "$source_bytes" "$source_selected" "$source_omitted" > "$tmp_state" && \
+    mv "$tmp_state" "$source_state" || exit 74
 tmp_state="${global_state}.tmp.$$"
-printf '%s %s %s %s\n' "$global_count" "$global_bytes" "$global_selected" "$global_omitted" > "$tmp_state" && mv -- "$tmp_state" "$global_state"
+printf '%s %s %s %s\n' "$global_count" "$global_bytes" "$global_selected" "$global_omitted" > "$tmp_state" && \
+    mv "$tmp_state" "$global_state" || exit 74
 exit 0
 IR_PERSISTENCE_HELPER
     chmod 700 "$_ir_ph_path" 2>/dev/null || return 1
@@ -277,23 +508,72 @@ ir_persistence_collect_source() {
     _ir_persist_seen="${_ir_persist_seen}${_ir_ps_key}|"
     _ir_persist_index=$((_ir_persist_index + 1))
     _ir_ps_id="persist_${_ir_persist_index}"
-    if command -v stat >/dev/null 2>&1; then
-        _ir_ps_identity=$(stat -c '%d:%i:%s:%Y:%f' -- "$_ir_ps_path" 2>/dev/null) || _ir_ps_identity=UNAVAILABLE
+    _ir_ps_identity=$(ir_stat_identity "$_ir_ps_path" 2>/dev/null) || _ir_ps_identity=UNAVAILABLE
+    _ir_ps_identity_strength=UNAVAILABLE
+    if [ "$_ir_ps_identity" != UNAVAILABLE ] && ir_identity_decode "$_ir_ps_identity"; then
+        _ir_ps_identity_strength=$IR_IDENTITY_STRENGTH
     else
         _ir_ps_identity=UNAVAILABLE
     fi
     _ir_ps_locator="$IR_ROOT/01_raw/persistence/${_ir_ps_id}.source_path.raw"
-    printf '%s' "$_ir_ps_path" > "$_ir_ps_locator"
+    if ! printf '%s' "$_ir_ps_path" > "$_ir_ps_locator"; then
+        _ir_persist_fail=$((_ir_persist_fail + 1))
+        return 1
+    fi
     ir_record_output "${_ir_ps_locator#"$IR_ROOT"/}"
+    _ir_ps_relation=INDEPENDENT_IDENTITY_UNAVAILABLE
+    _ir_ps_canonical_id=$_ir_ps_id
+    case $_ir_ps_identity_strength in
+        STRONG|CONTENT_STRONG)
+            _ir_ps_relation=CANONICAL_SOURCE
+            while IFS="$IR_TAB" read -r _ir_ps_known_id _ir_ps_known_identity
+            do
+                [ "$_ir_ps_known_id" != canonical_source_id ] || continue
+                if [ "$_ir_ps_known_identity" = "$_ir_ps_identity" ]; then
+                    _ir_ps_canonical_id=$_ir_ps_known_id
+                    _ir_ps_relation=STRONG_IDENTITY_ALIAS
+                    break
+                fi
+            done < "$_ir_persist_source_identity_index"
+            ;;
+        WEAK|LOCATOR_ONLY) _ir_ps_relation=INDEPENDENT_WEAK_IDENTITY ;;
+    esac
+    if [ "$_ir_ps_relation" = STRONG_IDENTITY_ALIAS ]; then
+        if ! printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+            "$_ir_ps_id" "$_ir_ps_class" "$_ir_ps_hex" "${_ir_ps_locator#"$IR_ROOT"/}" \
+            "$_ir_ps_identity" "$_ir_ps_identity_strength" "$_ir_ps_relation" "$_ir_ps_canonical_id" \
+            "ALIAS_SOURCE_SKIPPED" 0 0 0 SUCCESS ALIAS_SOURCE_SKIPPED \
+            "01_raw/persistence/object_index.tsv" \
+            >> "$IR_ROOT/01_raw/persistence/source_index.tsv"; then
+            _ir_persist_fail=$((_ir_persist_fail + 1))
+            return 1
+        fi
+        _ir_persist_aliases=$((_ir_persist_aliases + 1))
+        _ir_persist_ok=$((_ir_persist_ok + 1))
+        return 0
+    fi
     _ir_ps_state="$IR_ROOT/99_diagnostics/${_ir_ps_id}.state.raw"
     printf '0 0 0 0\n' > "$_ir_ps_state"
     _ir_ps_stdout="$IR_ROOT/99_diagnostics/${_ir_ps_id}.enumerator.stdout.raw"
     _ir_ps_stderr="$IR_ROOT/99_diagnostics/${_ir_ps_id}.enumerator.stderr.raw"
+    _ir_ps_find_status="$IR_ROOT/99_diagnostics/${_ir_ps_id}.find_status.raw"
+    _ir_ps_budget_state=AVAILABLE
+    if [ "${IR_EVIDENCE_BUDGET_ENFORCED:-0}" != 1 ]; then
+        _ir_ps_global_budget=$MAX_PERSISTENCE_TREE_BYTES
+    elif ir_remaining_evidence_budget >/dev/null 2>&1; then
+        _ir_ps_global_budget=${IR_EVIDENCE_REMAINING_BYTES:-0}
+    else
+        _ir_ps_global_budget=0
+        _ir_ps_budget_state=UNAVAILABLE
+    fi
+    _ir_ps_source_budget=$IR_PERSIST_SOURCE_BYTE_LIMIT
+    [ "$_ir_ps_source_budget" -le "$_ir_ps_global_budget" ] || \
+        _ir_ps_source_budget=$_ir_ps_global_budget
 
     if [ -d "$_ir_ps_path" ]; then
         if command -v find >/dev/null 2>&1 && command -v xargs >/dev/null 2>&1 && \
            find "$_ir_ps_path" -maxdepth 0 -print0 >/dev/null 2>&1 && \
-           xargs -0 </dev/null true >/dev/null 2>&1; then
+           printf '' | xargs -0 -r true >/dev/null 2>&1; then
             ir_run_bounded_command "$IR_PERSIST_SOURCE_TIMEOUT" 1048576 "$_ir_ps_stdout" "$_ir_ps_stderr" \
                 sh -c '
                     root=$1
@@ -310,23 +590,32 @@ ir_persistence_collect_source() {
                     global_budget=$2
                     max_file=$3
                     sensitive=$4
-                    find "$root" -xdev -print0 | xargs -0 -r -n 1 "$helper" \
+                    find_status=$5
+                    { find "$root" -xdev -print0; printf "%s\n" "$?" > "$find_status"; } | \
+                        xargs -0 -r -n 1 "$helper" \
                         "$source_id" "$out_dir" "$object_index" "$artifact_list" \
                         "$source_state" "$global_state" "$max_objects" "$source_budget" \
                         "$global_budget" "$max_file" "$sensitive"
+                    xargs_rc=$?
+                    find_rc=1
+                    IFS= read -r find_rc < "$find_status" || find_rc=1
+                    case $find_rc in 0) ;; *) exit 126 ;; esac
+                    exit "$xargs_rc"
                 ' sh "$_ir_ps_path" "$_ir_persist_helper" "$_ir_ps_id" \
                 "$IR_ROOT/01_raw/persistence/objects" "$_ir_persist_object_index" \
                 "$_ir_persist_artifact_list" "$_ir_ps_state" "$_ir_persist_global_state" \
-                "$IR_PERSIST_SOURCE_COUNT_LIMIT" "$IR_PERSIST_SOURCE_BYTE_LIMIT" \
-                "$MAX_PERSISTENCE_TREE_BYTES" "$MAX_CONFIG_FILE_BYTES" "$SENSITIVE"
+                "$IR_PERSIST_SOURCE_COUNT_LIMIT" "$_ir_ps_source_budget" \
+                "$_ir_ps_global_budget" "$MAX_CONFIG_FILE_BYTES" "$SENSITIVE" \
+                "$_ir_ps_find_status"
             _ir_ps_rc=$?
             _ir_ps_enumerator=FIND_PRINT0_XARGS0
         else
             "$_ir_persist_helper" "$_ir_ps_id" \
                 "$IR_ROOT/01_raw/persistence/objects" "$_ir_persist_object_index" \
                 "$_ir_persist_artifact_list" "$_ir_ps_state" "$_ir_persist_global_state" \
-                "$IR_PERSIST_SOURCE_COUNT_LIMIT" "$IR_PERSIST_SOURCE_BYTE_LIMIT" \
-                "$MAX_PERSISTENCE_TREE_BYTES" "$MAX_CONFIG_FILE_BYTES" "$SENSITIVE" "$_ir_ps_path" \
+                "$IR_PERSIST_SOURCE_COUNT_LIMIT" "$_ir_ps_source_budget" \
+                "$_ir_ps_global_budget" "$MAX_CONFIG_FILE_BYTES" "$SENSITIVE" \
+                "$_ir_ps_path" \
                 > "$_ir_ps_stdout" 2> "$_ir_ps_stderr"
             _ir_ps_rc=$?
             _ir_ps_enumerator=ROOT_OBJECT_ONLY_NO_NUL_PIPELINE
@@ -336,12 +625,14 @@ ir_persistence_collect_source() {
         "$_ir_persist_helper" "$_ir_ps_id" \
             "$IR_ROOT/01_raw/persistence/objects" "$_ir_persist_object_index" \
             "$_ir_persist_artifact_list" "$_ir_ps_state" "$_ir_persist_global_state" \
-            "$IR_PERSIST_SOURCE_COUNT_LIMIT" "$IR_PERSIST_SOURCE_BYTE_LIMIT" \
-            "$MAX_PERSISTENCE_TREE_BYTES" "$MAX_CONFIG_FILE_BYTES" "$SENSITIVE" "$_ir_ps_path" \
+            "$IR_PERSIST_SOURCE_COUNT_LIMIT" "$_ir_ps_source_budget" \
+            "$_ir_ps_global_budget" "$MAX_CONFIG_FILE_BYTES" "$SENSITIVE" \
+            "$_ir_ps_path" \
             > "$_ir_ps_stdout" 2> "$_ir_ps_stderr"
         _ir_ps_rc=$?
         _ir_ps_enumerator=EXACT_OBJECT
     fi
+    rm -f -- "$_ir_ps_find_status" 2>/dev/null || :
     [ -s "$_ir_ps_stdout" ] && ir_record_output "${_ir_ps_stdout#"$IR_ROOT"/}" || :
     [ -s "$_ir_ps_stderr" ] && ir_record_output "${_ir_ps_stderr#"$IR_ROOT"/}" || :
     _ir_ps_count=0 _ir_ps_bytes=0 _ir_ps_selected=0 _ir_ps_omitted=0
@@ -349,12 +640,77 @@ ir_persistence_collect_source() {
     case $_ir_ps_count in ''|*[!0-9]*) _ir_ps_count=0 ;; esac
     case $_ir_ps_selected in ''|*[!0-9]*) _ir_ps_selected=0 ;; esac
     case $_ir_ps_omitted in ''|*[!0-9]*) _ir_ps_omitted=0 ;; esac
-    case $_ir_ps_rc in
+    _ir_ps_budget_violation=0
+    if [ "${IR_EVIDENCE_BUDGET_ENFORCED:-0}" = 1 ] && \
+       ! ir_evidence_budget_postwrite_check; then
+        _ir_ps_budget_violation=1
+    fi
+    _ir_ps_identity_degraded=0
+    case $_ir_ps_identity_strength in STRONG|CONTENT_STRONG) ;; *) _ir_ps_identity_degraded=1 ;; esac
+    _ir_ps_object_partial=0
+    _ir_ps_bound_count=0
+    _ir_ps_bound_bytes=0
+    _ir_ps_policy_omitted=0
+    while IFS="$IR_TAB" read -r _ir_obj_id _ir_obj_source _ir_obj_type _ir_obj_path \
+        _ir_obj_locator _ir_obj_pre _ir_obj_post _ir_obj_provider _ir_obj_strength \
+        _ir_obj_decision _ir_obj_status _ir_obj_rep _ir_obj_target _ir_obj_refs _ir_obj_gap
+    do
+        [ "$_ir_obj_source" = "$_ir_ps_id" ] || continue
+        case $_ir_obj_strength in STRONG|CONTENT_STRONG) ;; *) _ir_ps_identity_degraded=1 ;; esac
+        case $_ir_obj_status in
+            PARTIAL|CHANGED_DURING_READ) _ir_ps_object_partial=$((_ir_ps_object_partial + 1)) ;;
+            BOUNDED_COUNT) _ir_ps_bound_count=$((_ir_ps_bound_count + 1)) ;;
+            BOUNDED_BYTES) _ir_ps_bound_bytes=$((_ir_ps_bound_bytes + 1)) ;;
+        esac
+        [ "$_ir_obj_decision" != NOT_SELECTED_SENSITIVE_METADATA_POLICY ] || \
+            _ir_ps_policy_omitted=$((_ir_ps_policy_omitted + 1))
+    done < "$_ir_persist_object_index"
+    if [ "$_ir_ps_identity_degraded" -gt 0 ]; then
+        _ir_persist_identity_degraded=$((_ir_persist_identity_degraded + 1))
+    fi
+    if [ "$_ir_ps_budget_violation" -eq 1 ]; then
+        _ir_ps_status=BOUNDED_BYTES
+        _ir_ps_gap=EVIDENCE_BUDGET_${IR_EVIDENCE_POSTWRITE_STATE:-UNAVAILABLE}
+        _ir_persist_bounded=$((_ir_persist_bounded + 1))
+    elif [ "$_ir_ps_budget_state" = UNAVAILABLE ]; then
+        _ir_ps_status=PARTIAL
+        _ir_ps_gap=EVIDENCE_BUDGET_UNAVAILABLE
+        _ir_persist_fail=$((_ir_persist_fail + 1))
+    else
+      case $_ir_ps_rc in
         0)
-            if [ "$_ir_ps_omitted" -gt 0 ]; then
+            if [ "$_ir_ps_object_partial" -gt 0 ]; then
+                _ir_ps_status=PARTIAL
+                if [ "$_ir_ps_identity_degraded" -gt 0 ]; then
+                    _ir_ps_gap=OBJECT_CAPTURE_PARTIAL_AND_IDENTITY_DEGRADED
+                else
+                    _ir_ps_gap=OBJECT_CAPTURE_PARTIAL
+                fi
+                _ir_persist_fail=$((_ir_persist_fail + 1))
+            elif [ "$_ir_ps_bound_bytes" -gt 0 ]; then
                 _ir_ps_status=BOUNDED_BYTES
-                _ir_ps_gap=OBJECT_OR_BYTE_LIMIT
+                if [ "$_ir_ps_identity_degraded" -gt 0 ]; then
+                    _ir_ps_gap=BYTE_LIMIT_AND_IDENTITY_DEGRADED
+                else
+                    _ir_ps_gap=OBJECT_OR_BYTE_LIMIT
+                fi
                 _ir_persist_bounded=$((_ir_persist_bounded + 1))
+            elif [ "$_ir_ps_bound_count" -gt 0 ]; then
+                _ir_ps_status=BOUNDED_COUNT
+                if [ "$_ir_ps_identity_degraded" -gt 0 ]; then
+                    _ir_ps_gap=OBJECT_LIMIT_AND_IDENTITY_DEGRADED
+                else
+                    _ir_ps_gap=OBJECT_LIMIT
+                fi
+                _ir_persist_bounded=$((_ir_persist_bounded + 1))
+            elif [ "$_ir_ps_identity_degraded" -gt 0 ]; then
+                _ir_ps_status=SUCCESS
+                _ir_ps_gap=IDENTITY_DEGRADED_CONTENT_CAPTURED
+                _ir_persist_ok=$((_ir_persist_ok + 1))
+            elif [ "$_ir_ps_policy_omitted" -gt 0 ]; then
+                _ir_ps_status=SUCCESS
+                _ir_ps_gap=POLICY_METADATA_ONLY
+                _ir_persist_ok=$((_ir_persist_ok + 1))
             else
                 _ir_ps_status=SUCCESS
                 _ir_ps_gap=NONE
@@ -365,25 +721,36 @@ ir_persistence_collect_source() {
         125) _ir_ps_status=BOUNDED_BYTES; _ir_ps_gap=ENUMERATOR_OUTPUT_LIMIT; _ir_persist_bounded=$((_ir_persist_bounded + 1)) ;;
         127) _ir_ps_status=PARTIAL; _ir_ps_gap=NUL_SAFE_RECURSION_UNAVAILABLE; _ir_persist_fail=$((_ir_persist_fail + 1)) ;;
         *) _ir_ps_status=PARTIAL; _ir_ps_gap=ENUMERATION_FAILED; _ir_persist_fail=$((_ir_persist_fail + 1)) ;;
-    esac
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+      esac
+    fi
+    if ! printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
         "$_ir_ps_id" "$_ir_ps_class" "$_ir_ps_hex" "${_ir_ps_locator#"$IR_ROOT"/}" \
-        "$_ir_ps_identity" "$_ir_ps_enumerator" "$_ir_ps_count" "$_ir_ps_selected" \
-        "$_ir_ps_omitted" "$_ir_ps_status" "$_ir_ps_gap" "01_raw/persistence/object_index.tsv" \
-        >> "$IR_ROOT/01_raw/persistence/source_index.tsv"
+        "$_ir_ps_identity" "$_ir_ps_identity_strength" "$_ir_ps_relation" "$_ir_ps_canonical_id" \
+        "$_ir_ps_enumerator" "$_ir_ps_count" "$_ir_ps_selected" "$_ir_ps_omitted" \
+        "$_ir_ps_status" "$_ir_ps_gap" "01_raw/persistence/object_index.tsv" \
+        >> "$IR_ROOT/01_raw/persistence/source_index.tsv"; then
+        _ir_persist_fail=$((_ir_persist_fail + 1))
+        return 1
+    fi
+    if [ "$_ir_ps_status" = SUCCESS ] && [ "$_ir_ps_relation" = CANONICAL_SOURCE ]; then
+        printf '%s\t%s\n' "$_ir_ps_id" "$_ir_ps_identity" \
+            >> "$_ir_persist_source_identity_index" 2>/dev/null || :
+    fi
 }
 
 module_persistence_baseline() {
     ir_persistence_limits
-    printf 'source_id\tclass\tsource_path_hex\tlocator_raw_ref\tpre_identity\tenumerator\tdiscovered_objects\tselected_files\tomitted_files\tstatus\tgap_reason\tobject_index_ref\n' \
+    printf 'source_id\tclass\tsource_path_hex\tlocator_raw_ref\tpre_identity\tidentity_strength\tsource_relation\tcanonical_source_id\tenumerator\tdiscovered_objects\tselected_files\tomitted_files\tstatus\tgap_reason\tobject_index_ref\n' \
         > "$IR_ROOT/01_raw/persistence/source_index.tsv"
     _ir_persist_object_index="$IR_ROOT/01_raw/persistence/object_index.tsv"
-    printf 'object_id\tsource_id\tobject_type\tpath_hex\tlocator_raw_ref\tpre_identity\tpost_identity\tselection_decision\tstatus\trepresentation\tsymlink_target_ref\tartifact_refs\tgap_reason\n' \
+    printf 'object_id\tsource_id\tobject_type\tpath_hex\tlocator_raw_ref\tpre_identity\tpost_identity\tidentity_provider\tidentity_strength\tselection_decision\tstatus\trepresentation\tsymlink_target_ref\tartifact_refs\tgap_reason\n' \
         > "$_ir_persist_object_index"
     _ir_persist_artifact_list="$IR_ROOT/99_diagnostics/persistence_artifact_refs.raw"
     : > "$_ir_persist_artifact_list"
     _ir_persist_global_state="$IR_ROOT/99_diagnostics/persistence_global_state.raw"
     printf '0 0 0 0\n' > "$_ir_persist_global_state"
+    _ir_persist_source_identity_index="$IR_ROOT/99_diagnostics/persistence_source_identity_index.tsv"
+    printf 'canonical_source_id\tstrong_source_identity\n' > "$_ir_persist_source_identity_index"
     mkdir -p -- "$IR_ROOT/01_raw/persistence/objects"
     _ir_persist_helper="$IR_ROOT/99_diagnostics/persistence_capture_helper.sh"
     ir_write_persistence_helper "$_ir_persist_helper" || {
@@ -395,6 +762,8 @@ module_persistence_baseline() {
     _ir_persist_ok=0
     _ir_persist_fail=0
     _ir_persist_bounded=0
+    _ir_persist_identity_degraded=0
+    _ir_persist_aliases=0
     _ir_persist_seen='|'
     for _ir_path in \
         /etc/systemd/system /usr/local/lib/systemd/system /usr/local/share/systemd \
@@ -443,6 +812,7 @@ module_persistence_baseline() {
     ir_record_output 01_raw/persistence/source_index.tsv
     ir_record_output 01_raw/persistence/object_index.tsv
     ir_record_output 99_diagnostics/persistence_global_state.raw
+    ir_record_output 99_diagnostics/persistence_source_identity_index.tsv
 
     if [ "$_ir_persist_index" -eq 0 ]; then
         ir_set_action_status EMPTY_VALIDATED NO_PERSISTENCE_SOURCE_PRESENT
@@ -450,12 +820,14 @@ module_persistence_baseline() {
         ir_set_action_status PARTIAL SOME_PERSISTENCE_SOURCES_FAILED
     elif [ "$_ir_persist_bounded" -gt 0 ]; then
         ir_set_action_status BOUNDED_BYTES PERSISTENCE_ACQUISITION_BOUNDED
+    elif [ "$_ir_persist_identity_degraded" -gt 0 ]; then
+        ir_set_action_status SUCCESS PERSISTENCE_BASELINE_CAPTURED_IDENTITY_DEGRADED
     else
         ir_set_action_status SUCCESS PERSISTENCE_BASELINE_CAPTURED
     fi
     _ir_persist_global_summary=$(cat "$_ir_persist_global_state" 2>/dev/null || printf '0 0 0 0')
-    printf 'sources=%s complete=%s bounded=%s failures=%s global_objects_bytes_selected_omitted=%s\n' \
-        "$_ir_persist_index" "$_ir_persist_ok" "$_ir_persist_bounded" \
+    printf 'sources=%s complete=%s aliases_skipped=%s bounded=%s failures=%s global_objects_bytes_selected_omitted=%s\n' \
+        "$_ir_persist_index" "$_ir_persist_ok" "$_ir_persist_aliases" "$_ir_persist_bounded" \
         "$_ir_persist_fail" "$_ir_persist_global_summary"
     return 0
 }

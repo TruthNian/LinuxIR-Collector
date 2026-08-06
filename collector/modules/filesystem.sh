@@ -46,6 +46,15 @@ ir_filesystem_policy() {
             IR_FS_CANDIDATE_COUNT_PER_ROOT=256
             ;;
     esac
+    # The public --per-root-timeout option is loaded into
+    # FILESYSTEM_ROOT_TIMEOUT_SEC.  Apply that common ceiling to both broad
+    # system-root and targeted data-root metadata walks before honoring any
+    # more specific internal override.
+    if ir_is_uint "${FILESYSTEM_ROOT_TIMEOUT_SEC-}" && \
+       [ "$FILESYSTEM_ROOT_TIMEOUT_SEC" -gt 0 ]; then
+        IR_FS_SYSTEM_TIMEOUT=$FILESYSTEM_ROOT_TIMEOUT_SEC
+        IR_FS_TARGET_TIMEOUT=$FILESYSTEM_ROOT_TIMEOUT_SEC
+    fi
     if ir_is_uint "${FILESYSTEM_SYSTEM_ROOT_TIMEOUT_SEC-}" && [ "$FILESYSTEM_SYSTEM_ROOT_TIMEOUT_SEC" -gt 0 ]; then
         IR_FS_SYSTEM_TIMEOUT=$FILESYSTEM_SYSTEM_ROOT_TIMEOUT_SEC
     fi
@@ -89,6 +98,18 @@ root_state=$7
 max_count=$8
 shift 8
 source_path=$1
+[ "${IR_COLLECTOR_SOURCE_PATH-}" != "$source_path" ] || exit 0
+[ "${IR_SELF_PATH-}" != "$source_path" ] || exit 0
+if [ "$reason" = TRANSIENT_CONTENT_PROBE ]; then
+    command -v dd >/dev/null 2>&1 || exit 0
+    command -v od >/dev/null 2>&1 || exit 0
+    header_hex=$(dd if="$source_path" bs=4 count=1 2>/dev/null | od -An -v -tx1 2>/dev/null | tr -d ' \n') || exit 0
+    case $header_hex in
+        7f454c46*) reason=ELF_IN_TRANSIENT_STORAGE; priority=10 ;;
+        2321*) reason=SCRIPT_IN_TRANSIENT_STORAGE; priority=20 ;;
+        *) exit 0 ;;
+    esac
+fi
 count=0
 omitted=0
 if [ -r "$root_state" ]; then
@@ -130,6 +151,7 @@ ir_filesystem_discover_candidates() {
     _ir_fdc_root_id=$1
     _ir_fdc_class=$2
     _ir_fdc_mountpoint=$3
+    _ir_fdc_recovery=${IR_PROCESS_RAW_RECOVERY_ROOT:-${IR_ROOT}.process_raw_recovery}
     _ir_fdc_state="$IR_ROOT/99_diagnostics/${_ir_fdc_root_id}_candidate_state.raw"
     printf '0 0\n' > "$_ir_fdc_state"
     _ir_fdc_out="$IR_ROOT/99_diagnostics/${_ir_fdc_root_id}_candidate_discovery.stdout.raw"
@@ -139,7 +161,7 @@ ir_filesystem_discover_candidates() {
     IR_FS_CANDIDATE_DISCOVERED=0
     IR_FS_CANDIDATE_OMITTED=0
     case $_ir_fdc_class in
-        SYSTEM|LOCAL_DATA|UNKNOWN) ;;
+        SYSTEM|LOCAL_DATA|UNKNOWN|TRANSIENT) ;;
         *)
             IR_FS_CANDIDATE_GAP=CLASS_INVENTORY_ONLY
             return 0
@@ -185,18 +207,27 @@ ir_filesystem_discover_candidates() {
             fi
             ir_run_bounded_command "$IR_FS_CANDIDATE_TIMEOUT" "$IR_FS_CANDIDATE_BYTES" \
                 "$_ir_fdc_out" "$_ir_fdc_err" sh -c '
-                    root=$1; helper=$2; root_id=$3; candidate_dir=$4; index=$5; state=$6; max_count=$7; ir_root=$8; tmp=$9
+                    root=$1; helper=$2; root_id=$3; candidate_dir=$4; index=$5; state=$6; max_count=$7; ir_root=$8; recovery=$9
                     shift 9
-                    vartmp=$1; shm=$2; proc=$3; sys=$4; dev=$5; run=$6; home=$7; varlib=$8; varcache=$9
+                    tmp=$1; vartmp=$2; shm=$3; proc=$4; sys=$5; dev=$6; run=$7; home=$8; varlib=$9
+                    shift 9
+                    varcache=$1
                     # Volatile executable storage is searched first so a large
                     # normal set-id baseline cannot consume the candidate cap.
-                    find "$tmp" "$vartmp" "$shm" -xdev \
-                        \( -path "$ir_root" -o -path "$ir_root/*" \) -prune -o \
+                    find "$tmp" "$vartmp" "$shm" "$run" -xdev \
+                        \( -path "$ir_root" -o -path "$ir_root/*" -o \
+                           -path "$recovery" -o -path "$recovery/*" \) -prune -o \
                         -type f \
                         \( -perm -0100 -o -perm -0010 -o -perm -0001 \) -print0 2>/dev/null | \
                         xargs -0 -r -n 1 "$helper" "$root_id" EXECUTABLE_IN_TRANSIENT_STORAGE 10 FULL "$candidate_dir" "$index" "$state" "$max_count"
+                    find "$tmp" "$vartmp" "$shm" "$run" -xdev \
+                        \( -path "$ir_root" -o -path "$ir_root/*" -o \
+                           -path "$recovery" -o -path "$recovery/*" \) -prune -o \
+                        -type f ! \( -perm -0100 -o -perm -0010 -o -perm -0001 \) -print0 2>/dev/null | \
+                        xargs -0 -r -n 1 "$helper" "$root_id" TRANSIENT_CONTENT_PROBE 20 FULL "$candidate_dir" "$index" "$state" "$max_count"
                     find "$root" -xdev \
                         \( -path "$ir_root" -o -path "$ir_root/*" -o \
+                           -path "$recovery" -o -path "$recovery/*" -o \
                            -path "$proc" -o -path "$proc/*" -o \
                            -path "$sys" -o -path "$sys/*" -o \
                            -path "$dev" -o -path "$dev/*" -o \
@@ -212,6 +243,7 @@ ir_filesystem_discover_candidates() {
                 ' sh "$_ir_fdc_mountpoint" "$_ir_fs_candidate_helper" "$_ir_fdc_root_id" \
                 "$IR_ROOT/01_raw/filesystem/candidate_locators" "$_ir_fs_candidate_index" \
                 "$_ir_fdc_state" "$IR_FS_CANDIDATE_COUNT_PER_ROOT" "$IR_ROOT" \
+                "$_ir_fdc_recovery" \
                 "$_ir_fdc_tmp" "$_ir_fdc_vartmp" "$_ir_fdc_shm" \
                 "$_ir_fdc_proc" "$_ir_fdc_sys" "$_ir_fdc_dev" "$_ir_fdc_run" \
                 "$_ir_fdc_home" "$_ir_fdc_varlib" "$_ir_fdc_varcache"
@@ -221,16 +253,39 @@ ir_filesystem_discover_candidates() {
             _ir_fdc_scope=SHALLOW_STRUCTURAL_CANDIDATES
             ir_run_bounded_command "$IR_FS_CANDIDATE_TIMEOUT" "$IR_FS_CANDIDATE_BYTES" \
                 "$_ir_fdc_out" "$_ir_fdc_err" sh -c '
-                    root=$1; helper=$2; root_id=$3; candidate_dir=$4; index=$5; state=$6; max_count=$7; ir_root=$8
+                    root=$1; helper=$2; root_id=$3; candidate_dir=$4; index=$5; state=$6; max_count=$7; ir_root=$8; recovery=$9
                     find "$root" -xdev -maxdepth 4 \
-                        \( -path "$ir_root" -o -path "$ir_root/*" \) -prune -o \
+                        \( -path "$ir_root" -o -path "$ir_root/*" -o \
+                           -path "$recovery" -o -path "$recovery/*" \) -prune -o \
                         -type f \( \( -perm -4000 -o -perm -2000 \) -o \
                         \( \( -perm -0100 -o -perm -0010 -o -perm -0001 \) -a -perm -0002 \) \) \
                         -print0 | xargs -0 -r -n 1 "$helper" "$root_id" \
                         SETID_OR_WORLD_WRITABLE_EXECUTABLE 30 FULL "$candidate_dir" "$index" "$state" "$max_count"
                 ' sh "$_ir_fdc_mountpoint" "$_ir_fs_candidate_helper" "$_ir_fdc_root_id" \
                 "$IR_ROOT/01_raw/filesystem/candidate_locators" "$_ir_fs_candidate_index" \
-                "$_ir_fdc_state" "$IR_FS_CANDIDATE_COUNT_PER_ROOT" "$IR_ROOT"
+                "$_ir_fdc_state" "$IR_FS_CANDIDATE_COUNT_PER_ROOT" "$IR_ROOT" \
+                "$_ir_fdc_recovery"
+            _ir_fdc_rc=$?
+            ;;
+        TRANSIENT)
+            _ir_fdc_scope=TRANSIENT_STRUCTURAL_CANDIDATES
+            ir_run_bounded_command "$IR_FS_CANDIDATE_TIMEOUT" "$IR_FS_CANDIDATE_BYTES" \
+                "$_ir_fdc_out" "$_ir_fdc_err" sh -c '
+                    root=$1; helper=$2; root_id=$3; candidate_dir=$4; index=$5; state=$6; max_count=$7; ir_root=$8; recovery=$9
+                    find "$root" -xdev \
+                        \( -path "$ir_root" -o -path "$ir_root/*" -o \
+                           -path "$recovery" -o -path "$recovery/*" \) -prune -o \
+                        -type f \( -perm -0100 -o -perm -0010 -o -perm -0001 \) -print0 2>/dev/null | \
+                        xargs -0 -r -n 1 "$helper" "$root_id" EXECUTABLE_IN_TRANSIENT_STORAGE 10 FULL "$candidate_dir" "$index" "$state" "$max_count"
+                    find "$root" -xdev \
+                        \( -path "$ir_root" -o -path "$ir_root/*" -o \
+                           -path "$recovery" -o -path "$recovery/*" \) -prune -o \
+                        -type f ! \( -perm -0100 -o -perm -0010 -o -perm -0001 \) -print0 2>/dev/null | \
+                        xargs -0 -r -n 1 "$helper" "$root_id" TRANSIENT_CONTENT_PROBE 20 FULL "$candidate_dir" "$index" "$state" "$max_count"
+                ' sh "$_ir_fdc_mountpoint" "$_ir_fs_candidate_helper" "$_ir_fdc_root_id" \
+                "$IR_ROOT/01_raw/filesystem/candidate_locators" "$_ir_fs_candidate_index" \
+                "$_ir_fdc_state" "$IR_FS_CANDIDATE_COUNT_PER_ROOT" "$IR_ROOT" \
+                "$_ir_fdc_recovery"
             _ir_fdc_rc=$?
             ;;
     esac
@@ -262,8 +317,8 @@ ir_mount_classify() {
     _ir_mc_mountpoint=$2
     _ir_mc_source=$3
     case $_ir_mc_fstype in
-        proc|procfs|sysfs|devtmpfs|devpts|tmpfs|cgroup|cgroup2|pstore|securityfs|\
-        debugfs|tracefs|configfs|fusectl|mqueue|hugetlbfs|ramfs|efivarfs|\
+        proc|procfs|sysfs|devtmpfs|devpts|cgroup|cgroup2|pstore|securityfs|selinuxfs|\
+        debugfs|tracefs|configfs|fusectl|mqueue|hugetlbfs|efivarfs|\
         binfmt_misc|autofs|nsfs|bpf|rpc_pipefs)
             printf 'VIRTUAL\n'; return 0 ;;
         nfs|nfs4|cifs|smb3|sshfs|fuse.sshfs|9p|afs|ceph|glusterfs|davfs|\
@@ -273,6 +328,14 @@ ir_mount_classify() {
     case $_ir_mc_source in
         *:/*|//*|sshfs#*) printf 'REMOTE\n'; return 0 ;;
     esac
+    case $_ir_mc_fstype:$_ir_mc_mountpoint in
+        tmpfs:/tmp|tmpfs:/tmp/*|tmpfs:/var/tmp|tmpfs:/var/tmp/*|tmpfs:/dev/shm|tmpfs:/dev/shm/*|\
+        tmpfs:/run|tmpfs:/run/*|ramfs:/tmp|ramfs:/tmp/*|ramfs:/var/tmp|ramfs:/var/tmp/*|\
+        ramfs:/dev/shm|ramfs:/dev/shm/*|ramfs:/run|ramfs:/run/*)
+            printf 'TRANSIENT\n'; return 0 ;;
+        tmpfs:*|ramfs:*) printf 'VIRTUAL\n'; return 0 ;;
+    esac
+    [ "$_ir_mc_mountpoint" != / ] || { printf 'SYSTEM\n'; return 0; }
     case $_ir_mc_fstype in
         ext2|ext3|ext4|xfs|btrfs|zfs|jfs|reiserfs|reiser4|f2fs|bcachefs|nilfs2|\
         vfat|exfat|ntfs|ntfs3|fuseblk|overlay|aufs)
@@ -328,30 +391,8 @@ ir_filesystem_targeted_metadata() {
     _ir_ft_destination=$2
     _ir_ft_timeout=$3
     _ir_ft_bytes=$4
-    [ -d "$_ir_ft_root" ] || return 4
-    command -v find >/dev/null 2>&1 || return 127
-    if find "$_ir_ft_root" -maxdepth 0 -printf '' >/dev/null 2>&1; then
-        ir_run_bounded_command "$_ir_ft_timeout" "$_ir_ft_bytes" \
-            "$_ir_ft_destination" "${_ir_ft_destination}.stderr.raw" \
-            find "$_ir_ft_root" -xdev -maxdepth 2 \
-            \( -path "$IR_ROOT" -o -path "$IR_ROOT/*" \) -prune -o \
-            -printf '%y\0%m\0%U\0%G\0%s\0%T@\0%D\0%i\0%p\0'
-        _ir_ft_rc=$?
-        _ir_ft_mode=TARGETED_METADATA_DEPTH_2
-    else
-        ir_run_bounded_command "$_ir_ft_timeout" "$_ir_ft_bytes" \
-            "$_ir_ft_destination" "${_ir_ft_destination}.stderr.raw" \
-            find "$_ir_ft_root" -xdev -maxdepth 2 \
-            \( -path "$IR_ROOT" -o -path "$IR_ROOT/*" \) -prune -o -print0
-        _ir_ft_rc=$?
-        _ir_ft_mode=TARGETED_PATH_ONLY_DEPTH_2
-    fi
-    [ -f "$_ir_ft_destination" ] && ir_record_output "${_ir_ft_destination#"$IR_ROOT"/}"
-    [ -s "${_ir_ft_destination}.stderr.raw" ] && ir_record_output "${_ir_ft_destination#"$IR_ROOT"/}.stderr.raw" || :
-    printf '%s\n' "$_ir_ft_mode" > "${_ir_ft_destination}.mode.raw"
-    ir_record_output "${_ir_ft_destination#"$IR_ROOT"/}.mode.raw"
-    [ "$_ir_ft_rc" -eq 0 ] && [ "$_ir_ft_mode" = TARGETED_PATH_ONLY_DEPTH_2 ] && return 126
-    return "$_ir_ft_rc"
+    ir_capture_find_metadata "$_ir_ft_root" "$_ir_ft_destination" \
+        "$_ir_ft_timeout" "$_ir_ft_bytes" 2
 }
 
 ir_scan_filesystem_root() {
@@ -385,6 +426,12 @@ ir_scan_filesystem_root() {
         REMOTE)
             _ir_strategy=INVENTORY_ONLY_REMOTE
             _ir_rc=128
+            ;;
+        TRANSIENT)
+            _ir_strategy=TRANSIENT_METADATA_DEPTH_2
+            ir_filesystem_targeted_metadata "$_ir_sfr_mountpoint" "$_ir_destination" \
+                "$IR_FS_TARGET_TIMEOUT" "$IR_FS_TARGET_BYTES"
+            _ir_rc=$?
             ;;
         VIRTUAL)
             _ir_strategy=INVENTORY_ONLY_VIRTUAL

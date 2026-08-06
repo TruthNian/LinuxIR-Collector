@@ -65,6 +65,34 @@ ir_logs_add_ref() {
     fi
 }
 
+ir_logs_finalize_identity() {
+    _ir_lfi_source=$1
+    IR_LOG_CAPTURE_ACQUISITION_STATUS=$IR_LOG_CAPTURE_STATUS
+    IR_LOG_CAPTURE_POST_IDENTITY=$(ir_stat_identity "$_ir_lfi_source" 2>/dev/null) || \
+        IR_LOG_CAPTURE_POST_IDENTITY=UNAVAILABLE
+    if [ "$IR_LOG_CAPTURE_POST_IDENTITY" = "$IR_LOG_CAPTURE_IDENTITY" ]; then
+        if [ "${_ir_lc_identity_weak:-0}" -eq 1 ]; then
+            IR_LOG_CAPTURE_IDENTITY_STATE=WEAKLY_OBSERVED
+            if [ "$IR_LOG_CAPTURE_STATUS" = SUCCESS ]; then
+                IR_LOG_CAPTURE_GAP=IDENTITY_WEAK_SIZE_ONLY
+            fi
+        else
+            IR_LOG_CAPTURE_IDENTITY_STATE=STRONG_STABLE
+        fi
+        return 0
+    fi
+
+    IR_LOG_CAPTURE_IDENTITY_STATE=CHANGED_DURING_READ
+    case $IR_LOG_CAPTURE_ACQUISITION_STATUS in
+        SUCCESS) IR_LOG_CAPTURE_GAP=SOURCE_IDENTITY_CHANGED ;;
+        BOUNDED_BYTES) IR_LOG_CAPTURE_GAP=SOURCE_IDENTITY_CHANGED_AFTER_BOUNDED_BYTES ;;
+        BOUNDED_TIME) IR_LOG_CAPTURE_GAP=SOURCE_IDENTITY_CHANGED_AFTER_BOUNDED_TIME ;;
+        *) IR_LOG_CAPTURE_GAP=SOURCE_IDENTITY_CHANGED_AFTER_PARTIAL_READ ;;
+    esac
+    IR_LOG_CAPTURE_STATUS=CHANGED_DURING_READ
+    return 0
+}
+
 ir_logs_capture_file() {
     _ir_lc_source=$1
     _ir_lc_destination=$2
@@ -74,7 +102,12 @@ ir_logs_capture_file() {
     IR_LOG_CAPTURE_REPRESENTATION=NONE
     IR_LOG_CAPTURE_REFS=''
     IR_LOG_CAPTURE_IDENTITY=UNKNOWN
+    IR_LOG_CAPTURE_POST_IDENTITY=NOT_CAPTURED
+    IR_LOG_CAPTURE_IDENTITY_STATE=NOT_EVALUATED
+    IR_LOG_CAPTURE_ACQUISITION_STATUS=NOT_RUN
     IR_LOG_CAPTURE_GAP=READ_FAILED
+    _ir_lc_identity_weak=0
+    _ir_lc_size_known=0
 
     if [ -L "$_ir_lc_source" ]; then
         if ir_readlink_raw "$_ir_lc_source" "${_ir_lc_destination}.symlink_target.raw"; then
@@ -82,83 +115,108 @@ ir_logs_capture_file() {
             ir_logs_add_ref "${_ir_lc_destination#"$IR_ROOT"/}.symlink_target.raw"
         fi
     fi
-    if command -v stat >/dev/null 2>&1; then
-        if [ -L "$_ir_lc_source" ]; then
-            IR_LOG_CAPTURE_IDENTITY=$(stat -c '%d:%i:%s:%Y:%f' -- "$_ir_lc_source" 2>/dev/null) || IR_LOG_CAPTURE_IDENTITY=UNAVAILABLE
-        else
-            IR_LOG_CAPTURE_IDENTITY=$(stat -Lc '%d:%i:%s:%Y:%f' -- "$_ir_lc_source" 2>/dev/null) || IR_LOG_CAPTURE_IDENTITY=UNAVAILABLE
-        fi
+    IR_LOG_CAPTURE_IDENTITY=$(ir_stat_identity "$_ir_lc_source" 2>/dev/null) || IR_LOG_CAPTURE_IDENTITY=UNAVAILABLE
+    if [ "$IR_LOG_CAPTURE_IDENTITY" != UNAVAILABLE ] && \
+       ir_identity_decode "$IR_LOG_CAPTURE_IDENTITY"; then
+        _ir_lc_size=$IR_IDENTITY_SIZE
+        case $IR_IDENTITY_STRENGTH in STRONG|CONTENT_STRONG) ;; *) _ir_lc_identity_weak=1 ;; esac
     else
-        IR_LOG_CAPTURE_IDENTITY=UNAVAILABLE
+        _ir_lc_weak_size=$(ir_file_bytes "$_ir_lc_source" 2>/dev/null) || _ir_lc_weak_size=0
+        ir_is_uint "$_ir_lc_weak_size" || _ir_lc_weak_size=0
+        IR_LOG_CAPTURE_IDENTITY="UNKNOWN:UNKNOWN:${_ir_lc_weak_size}:UNKNOWN:UNKNOWN:SIZE_ONLY:WEAK:NONE"
+        _ir_lc_size=$_ir_lc_weak_size
+        IR_LOG_CAPTURE_GAP=IDENTITY_WEAK_SIZE_ONLY
+        _ir_lc_identity_weak=1
     fi
-    if [ "$IR_LOG_CAPTURE_IDENTITY" = UNAVAILABLE ]; then
-        IR_LOG_CAPTURE_STATUS=DENIED
-        IR_LOG_CAPTURE_GAP=STAT_FAILED
-        return 1
-    fi
-    _ir_lc_saved_ifs=$IFS
-    IFS=:
-    set -- $IR_LOG_CAPTURE_IDENTITY
-    IFS=$_ir_lc_saved_ifs
-    _ir_lc_size=${3:-0}
-    ir_is_uint "$_ir_lc_size" || {
-        IR_LOG_CAPTURE_STATUS=PARTIAL
-        IR_LOG_CAPTURE_GAP=SIZE_UNAVAILABLE
-        return 1
-    }
+    ir_is_uint "$_ir_lc_size" && _ir_lc_size_known=1
 
     if [ "$SENSITIVE" = metadata ]; then
         printf '%s\n' "$IR_LOG_CAPTURE_IDENTITY" > "${_ir_lc_destination}.identity.raw"
         ir_record_output "${_ir_lc_destination#"$IR_ROOT"/}.identity.raw"
         ir_logs_add_ref "${_ir_lc_destination#"$IR_ROOT"/}.identity.raw"
-        IR_LOG_CAPTURE_STATUS=SUCCESS
         IR_LOG_CAPTURE_REPRESENTATION=METADATA_ONLY_BY_POLICY
-        IR_LOG_CAPTURE_GAP=NONE
+        if [ "$_ir_lc_identity_weak" -eq 1 ]; then
+            IR_LOG_CAPTURE_STATUS=PARTIAL
+            IR_LOG_CAPTURE_GAP=IDENTITY_WEAK_SIZE_ONLY
+        else
+            IR_LOG_CAPTURE_STATUS=SUCCESS
+            IR_LOG_CAPTURE_GAP=NONE
+        fi
+        ir_logs_finalize_identity "$_ir_lc_source"
         return 0
     fi
 
-    command -v dd >/dev/null 2>&1 || {
-        IR_LOG_CAPTURE_STATUS=UNSUPPORTED
-        IR_LOG_CAPTURE_GAP=DD_UNAVAILABLE
-        return 127
-    }
-    if [ "$_ir_lc_size" -le "$_ir_lc_limit" ]; then
-        _ir_lc_command_limit=$((_ir_lc_limit + 1048576))
-        ir_run_bounded_command "$_ir_lc_timeout" "$_ir_lc_command_limit" \
-            "$_ir_lc_destination" "${_ir_lc_destination}.stderr.raw" \
-            dd "if=$_ir_lc_source" bs=1048576
-        _ir_lc_rc=$?
-        [ -s "${_ir_lc_destination}.stderr.raw" ] && {
-            ir_record_output "${_ir_lc_destination#"$IR_ROOT"/}.stderr.raw"
-            ir_logs_add_ref "${_ir_lc_destination#"$IR_ROOT"/}.stderr.raw"
-        }
-        if [ -f "$_ir_lc_destination" ]; then
+    if [ "$_ir_lc_size_known" -eq 0 ] || [ "$_ir_lc_size" -le "$_ir_lc_limit" ]; then
+        _ir_lc_stage="${_ir_lc_destination}.copy.$$"
+        _ir_lc_stderr="${_ir_lc_destination}.stderr.raw"
+        if ir_copy_file_bounded "$_ir_lc_source" "$_ir_lc_stage" "$_ir_lc_timeout" \
+            "$((_ir_lc_limit + 1))" "$_ir_lc_stderr"; then
+            _ir_lc_rc=0
+        else
+            _ir_lc_rc=$?
+        fi
+        _ir_lc_observed=$(ir_file_bytes "$_ir_lc_stage" 2>/dev/null) || _ir_lc_observed=0
+        if [ "$_ir_lc_rc" -eq 0 ] && [ "$_ir_lc_observed" -le "$_ir_lc_limit" ] && \
+           mv -- "$_ir_lc_stage" "$_ir_lc_destination"; then
             ir_record_output "${_ir_lc_destination#"$IR_ROOT"/}"
             ir_logs_add_ref "${_ir_lc_destination#"$IR_ROOT"/}"
+            rm -f -- "$_ir_lc_stderr" 2>/dev/null || :
+            IR_LOG_CAPTURE_STATUS=SUCCESS
+            IR_LOG_CAPTURE_REPRESENTATION=COMPLETE
+            IR_LOG_CAPTURE_GAP=NONE
+        else
+            _ir_lc_partial="${_ir_lc_destination}.partial.raw"
+            _ir_lc_trim_err="${_ir_lc_partial}.trim.stderr.raw"
+            if [ "$_ir_lc_observed" -gt "$_ir_lc_limit" ]; then
+                if ir_copy_prefix_bounded "$_ir_lc_stage" "$_ir_lc_partial" \
+                    "$_ir_lc_limit" "$_ir_lc_timeout" "$_ir_lc_trim_err"; then
+                    :
+                else
+                    rm -f -- "$_ir_lc_partial" 2>/dev/null || :
+                fi
+            elif [ "$_ir_lc_observed" -gt 0 ]; then
+                mv -- "$_ir_lc_stage" "$_ir_lc_partial" 2>/dev/null || :
+            fi
+            rm -f -- "$_ir_lc_stage" "$_ir_lc_trim_err" 2>/dev/null || :
+            if [ -s "$_ir_lc_partial" ]; then
+                ir_record_output "${_ir_lc_partial#"$IR_ROOT"/}"
+                ir_logs_add_ref "${_ir_lc_partial#"$IR_ROOT"/}"
+                IR_LOG_CAPTURE_REPRESENTATION=PARTIAL_STREAM
+            else
+                IR_LOG_CAPTURE_REPRESENTATION=NONE
+            fi
+            if [ -s "$_ir_lc_stderr" ]; then
+                ir_record_output "${_ir_lc_stderr#"$IR_ROOT"/}"
+                ir_logs_add_ref "${_ir_lc_stderr#"$IR_ROOT"/}"
+            else
+                rm -f -- "$_ir_lc_stderr" 2>/dev/null || :
+            fi
+            case $_ir_lc_rc in
+                124) IR_LOG_CAPTURE_STATUS=BOUNDED_TIME; IR_LOG_CAPTURE_GAP=PER_SOURCE_TIMEOUT ;;
+                125) IR_LOG_CAPTURE_STATUS=BOUNDED_BYTES; IR_LOG_CAPTURE_GAP=SOURCE_GREW_OR_OUTPUT_LIMIT ;;
+                127) IR_LOG_CAPTURE_STATUS=UNSUPPORTED; IR_LOG_CAPTURE_GAP=COPY_PROVIDER_UNAVAILABLE ;;
+                *) IR_LOG_CAPTURE_STATUS=PARTIAL; IR_LOG_CAPTURE_GAP=READ_FAILED ;;
+            esac
         fi
-        case $_ir_lc_rc in
-            0) IR_LOG_CAPTURE_STATUS=SUCCESS; IR_LOG_CAPTURE_REPRESENTATION=COMPLETE; IR_LOG_CAPTURE_GAP=NONE ;;
-            124) IR_LOG_CAPTURE_STATUS=BOUNDED_TIME; IR_LOG_CAPTURE_REPRESENTATION=PARTIAL_STREAM; IR_LOG_CAPTURE_GAP=PER_SOURCE_TIMEOUT ;;
-            125) IR_LOG_CAPTURE_STATUS=BOUNDED_BYTES; IR_LOG_CAPTURE_REPRESENTATION=PARTIAL_STREAM; IR_LOG_CAPTURE_GAP=OUTPUT_LIMIT ;;
-            *) IR_LOG_CAPTURE_STATUS=PARTIAL; IR_LOG_CAPTURE_REPRESENTATION=PARTIAL_STREAM; IR_LOG_CAPTURE_GAP=READ_FAILED ;;
-        esac
     else
-        _ir_lc_block=1048576
         _ir_lc_half=$((_ir_lc_limit / 2))
-        _ir_lc_blocks=$(((_ir_lc_half + _ir_lc_block - 1) / _ir_lc_block))
-        [ "$_ir_lc_blocks" -gt 0 ] || _ir_lc_blocks=1
-        _ir_lc_total_blocks=$(((_ir_lc_size + _ir_lc_block - 1) / _ir_lc_block))
-        _ir_lc_skip=$((_ir_lc_total_blocks - _ir_lc_blocks))
-        [ "$_ir_lc_skip" -ge 0 ] || _ir_lc_skip=0
-        _ir_lc_segment_limit=$(((_ir_lc_blocks + 1) * _ir_lc_block))
-        ir_run_bounded_command "$_ir_lc_timeout" "$_ir_lc_segment_limit" \
-            "${_ir_lc_destination}.prefix.raw" "${_ir_lc_destination}.prefix.stderr.raw" \
-            dd "if=$_ir_lc_source" bs="$_ir_lc_block" count="$_ir_lc_blocks"
-        _ir_lc_prefix_rc=$?
-        ir_run_bounded_command "$_ir_lc_timeout" "$_ir_lc_segment_limit" \
-            "${_ir_lc_destination}.tail.raw" "${_ir_lc_destination}.tail.stderr.raw" \
-            dd "if=$_ir_lc_source" bs="$_ir_lc_block" skip="$_ir_lc_skip" count="$_ir_lc_blocks"
-        _ir_lc_tail_rc=$?
+        [ "$_ir_lc_half" -gt 0 ] || _ir_lc_half=1
+        _ir_lc_tail_bytes=$((_ir_lc_limit - _ir_lc_half))
+        [ "$_ir_lc_tail_bytes" -gt 0 ] || _ir_lc_tail_bytes=1
+        if ir_copy_prefix_bounded "$_ir_lc_source" "${_ir_lc_destination}.prefix.raw" \
+            "$_ir_lc_half" "$_ir_lc_timeout" "${_ir_lc_destination}.prefix.stderr.raw"; then
+            _ir_lc_prefix_rc=0
+            rm -f -- "${_ir_lc_destination}.prefix.stderr.raw" 2>/dev/null || :
+        else
+            _ir_lc_prefix_rc=$?
+        fi
+        if ir_copy_tail_bounded "$_ir_lc_source" "${_ir_lc_destination}.tail.raw" \
+            "$_ir_lc_tail_bytes" "$_ir_lc_timeout" "${_ir_lc_destination}.tail.stderr.raw"; then
+            _ir_lc_tail_rc=0
+            rm -f -- "${_ir_lc_destination}.tail.stderr.raw" 2>/dev/null || :
+        else
+            _ir_lc_tail_rc=$?
+        fi
         printf '%s\n' "$IR_LOG_CAPTURE_IDENTITY" > "${_ir_lc_destination}.bounded_identity.raw"
         for _ir_lc_suffix in prefix.raw tail.raw bounded_identity.raw prefix.stderr.raw tail.stderr.raw
         do
@@ -166,11 +224,22 @@ ir_logs_capture_file() {
             ir_record_output "${_ir_lc_destination#"$IR_ROOT"/}.${_ir_lc_suffix}"
             ir_logs_add_ref "${_ir_lc_destination#"$IR_ROOT"/}.${_ir_lc_suffix}"
         done
-        IR_LOG_CAPTURE_REPRESENTATION=HEAD_TAIL
+        if [ -s "${_ir_lc_destination}.prefix.raw" ] && [ -s "${_ir_lc_destination}.tail.raw" ]; then
+            IR_LOG_CAPTURE_REPRESENTATION=HEAD_TAIL
+        elif [ -s "${_ir_lc_destination}.prefix.raw" ]; then
+            IR_LOG_CAPTURE_REPRESENTATION=PREFIX_ONLY
+        elif [ -s "${_ir_lc_destination}.tail.raw" ]; then
+            IR_LOG_CAPTURE_REPRESENTATION=TAIL_ONLY
+        else
+            IR_LOG_CAPTURE_REPRESENTATION=NONE
+        fi
         IR_LOG_CAPTURE_GAP=SOURCE_EXCEEDS_PER_FILE_LIMIT
         if [ "$_ir_lc_prefix_rc" -eq 124 ] || [ "$_ir_lc_tail_rc" -eq 124 ]; then
             IR_LOG_CAPTURE_STATUS=BOUNDED_TIME
             IR_LOG_CAPTURE_GAP=PER_SOURCE_TIMEOUT
+        elif [ "$_ir_lc_prefix_rc" -eq 127 ] || [ "$_ir_lc_tail_rc" -eq 127 ]; then
+            IR_LOG_CAPTURE_STATUS=PARTIAL
+            IR_LOG_CAPTURE_GAP=SEGMENT_PROVIDER_UNAVAILABLE
         elif [ "$_ir_lc_prefix_rc" -ne 0 ] && [ "$_ir_lc_prefix_rc" -ne 125 ] || \
              [ "$_ir_lc_tail_rc" -ne 0 ] && [ "$_ir_lc_tail_rc" -ne 125 ]; then
             IR_LOG_CAPTURE_STATUS=PARTIAL
@@ -180,15 +249,7 @@ ir_logs_capture_file() {
         fi
     fi
 
-    if [ -L "$_ir_lc_source" ]; then
-        _ir_lc_post=$(stat -c '%d:%i:%s:%Y:%f' -- "$_ir_lc_source" 2>/dev/null) || _ir_lc_post=UNAVAILABLE
-    else
-        _ir_lc_post=$(ir_stat_identity "$_ir_lc_source" 2>/dev/null) || _ir_lc_post=UNAVAILABLE
-    fi
-    if [ "$_ir_lc_post" != "$IR_LOG_CAPTURE_IDENTITY" ] && [ "$IR_LOG_CAPTURE_STATUS" = SUCCESS ]; then
-        IR_LOG_CAPTURE_STATUS=CHANGED_DURING_READ
-        IR_LOG_CAPTURE_GAP=SOURCE_IDENTITY_CHANGED
-    fi
+    ir_logs_finalize_identity "$_ir_lc_source"
     return 0
 }
 
@@ -206,15 +267,8 @@ ir_logs_consider_source() {
     _ir_ls_locator="$IR_ROOT/01_raw/logs/${_ir_ls_id}.source_path.raw"
     printf '%s' "$_ir_ls_path" > "$_ir_ls_locator"
     ir_record_output "${_ir_ls_locator#"$IR_ROOT"/}"
-    if command -v stat >/dev/null 2>&1; then
-        if [ -L "$_ir_ls_path" ]; then
-            _ir_ls_identity=$(stat -c '%d:%i:%s:%Y:%f' -- "$_ir_ls_path" 2>/dev/null) || _ir_ls_identity=UNAVAILABLE
-        else
-            _ir_ls_identity=$(stat -Lc '%d:%i:%s:%Y:%f' -- "$_ir_ls_path" 2>/dev/null) || _ir_ls_identity=UNAVAILABLE
-        fi
-    else
-        _ir_ls_identity=UNAVAILABLE
-    fi
+    _ir_ls_identity=$(ir_stat_identity "$_ir_ls_path" 2>/dev/null) || _ir_ls_identity=UNAVAILABLE
+    _ir_ls_pre_identity=$_ir_ls_identity
     _ir_ls_mtime=''
     if [ "$_ir_ls_identity" != UNAVAILABLE ]; then
         _ir_ls_saved_ifs=$IFS
@@ -236,10 +290,9 @@ ir_logs_consider_source() {
     elif ir_global_time_exceeded || ir_action_time_exceeded; then
         _ir_ls_decision=NOT_SELECTED_TIME_LIMIT
     else
-        _ir_ls_pkg=$(ir_package_bytes 2>/dev/null) || _ir_ls_pkg=0
-        _ir_ls_ceiling=$((RAW_BUDGET_BYTES - FINALIZE_RESERVE_BYTES))
-        [ "$_ir_ls_ceiling" -gt 0 ] || _ir_ls_ceiling=$RAW_BUDGET_BYTES
-        if ir_is_uint "$_ir_ls_pkg" && [ "$_ir_ls_pkg" -ge "$_ir_ls_ceiling" ]; then
+        if ! ir_remaining_evidence_budget >/dev/null 2>&1; then
+            _ir_ls_decision=NOT_SELECTED_RAW_BUDGET
+        elif [ "${IR_EVIDENCE_REMAINING_BYTES:-0}" -le 0 ]; then
             _ir_ls_decision=NOT_SELECTED_RAW_BUDGET
         fi
     fi
@@ -266,31 +319,45 @@ ir_logs_consider_source() {
         _ir_ls_rep=INVENTORY_ONLY
         _ir_ls_refs="${_ir_ls_locator#"$IR_ROOT"/}"
         _ir_ls_gap=$_ir_ls_decision
+        _ir_ls_post_identity=NOT_CAPTURED
+        _ir_ls_identity_state=NOT_EVALUATED
+        _ir_ls_acquisition_status=NOT_RUN
         _ir_log_omitted=$((_ir_log_omitted + 1))
     else
         _ir_ls_dest="$IR_ROOT/01_raw/logs/${_ir_ls_id}.raw"
         ir_logs_capture_file "$_ir_ls_path" "$_ir_ls_dest" "$MAX_LOG_FILE_BYTES" "$_ir_log_source_timeout"
+        _ir_ls_pre_identity=$IR_LOG_CAPTURE_IDENTITY
         _ir_ls_status=$IR_LOG_CAPTURE_STATUS
         _ir_ls_rep=$IR_LOG_CAPTURE_REPRESENTATION
         _ir_ls_refs=$IR_LOG_CAPTURE_REFS
         _ir_ls_gap=$IR_LOG_CAPTURE_GAP
+        _ir_ls_post_identity=$IR_LOG_CAPTURE_POST_IDENTITY
+        _ir_ls_identity_state=$IR_LOG_CAPTURE_IDENTITY_STATE
+        _ir_ls_acquisition_status=$IR_LOG_CAPTURE_ACQUISITION_STATUS
+        case $_ir_ls_identity_state in
+            WEAKLY_OBSERVED) _ir_log_identity_degraded=$((_ir_log_identity_degraded + 1)) ;;
+            CHANGED_DURING_READ) _ir_log_identity_changed=$((_ir_log_identity_changed + 1)) ;;
+        esac
         case $_ir_ls_status in
-            SUCCESS) _ir_log_ok=$((_ir_log_ok + 1)) ;;
+            SUCCESS)
+                _ir_log_ok=$((_ir_log_ok + 1))
+                ;;
             BOUNDED_TIME) _ir_log_bounded=$((_ir_log_bounded + 1)); _ir_log_bounded_time=$((_ir_log_bounded_time + 1)) ;;
             BOUNDED_BYTES) _ir_log_bounded=$((_ir_log_bounded + 1)); _ir_log_bounded_bytes=$((_ir_log_bounded_bytes + 1)) ;;
             BOUNDED_COUNT) _ir_log_bounded=$((_ir_log_bounded + 1)); _ir_log_bounded_count=$((_ir_log_bounded_count + 1)) ;;
             *) _ir_log_fail=$((_ir_log_fail + 1)) ;;
         esac
     fi
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
         "$_ir_ls_id" "$_ir_ls_class" "$_ir_ls_hex" "${_ir_ls_locator#"$IR_ROOT"/}" \
-        "$_ir_ls_identity" "$_ir_ls_decision" "$_ir_ls_status" "$_ir_ls_rep" \
+        "$_ir_ls_pre_identity" "$_ir_ls_post_identity" "$_ir_ls_identity_state" \
+        "$_ir_ls_decision" "$_ir_ls_status" "$_ir_ls_acquisition_status" "$_ir_ls_rep" \
         "${_ir_ls_refs:-NONE}" "$_ir_ls_gap" "$DEEP_LOOKBACK_DAYS" \
         >> "$IR_ROOT/01_raw/logs/source_index.tsv"
 }
 
 module_logs_baseline() {
-    printf 'source_id\tclass\tsource_path_hex\tlocator_raw_ref\tpre_identity\tselection_decision\tstatus\trepresentation\tartifact_refs\tgap_reason\tdeep_lookback_days\n' \
+    printf 'source_id\tclass\tsource_path_hex\tlocator_raw_ref\tpre_identity\tpost_identity\tidentity_state\tselection_decision\tstatus\tacquisition_status\trepresentation\tartifact_refs\tgap_reason\tdeep_lookback_days\n' \
         > "$IR_ROOT/01_raw/logs/source_index.tsv"
     _ir_log_seen="$IR_ROOT/99_diagnostics/log_source_seen_hex.raw"
     : > "$_ir_log_seen"
@@ -301,6 +368,8 @@ module_logs_baseline() {
     _ir_log_bounded_bytes=0
     _ir_log_bounded_count=0
     _ir_log_fail=0
+    _ir_log_identity_degraded=0
+    _ir_log_identity_changed=0
     _ir_log_omitted=0
     _ir_log_omitted_window=0
     _ir_log_omitted_time=0
@@ -308,10 +377,21 @@ module_logs_baseline() {
     _ir_log_omitted_count=0
     _ir_log_source_timeout=$(ir_logs_source_timeout)
     _ir_log_source_limit=$(ir_logs_source_limit)
-    _ir_log_now=$(ir_now_epoch)
+    _ir_log_now=''
+    _ir_log_reference_valid=0
+    if [ -r "$IR_ROOT/04_operator_context/reference_epoch.raw" ]; then
+        IFS= read -r _ir_log_now < "$IR_ROOT/04_operator_context/reference_epoch.raw" || _ir_log_now=''
+    fi
+    if ir_is_uint "$_ir_log_now"; then
+        _ir_log_reference_valid=1
+    else
+        _ir_log_now=$(ir_now_epoch)
+    fi
     ir_is_uint "$_ir_log_now" || _ir_log_now=0
     _ir_log_deep_cutoff=$((_ir_log_now - (DEEP_LOOKBACK_DAYS * 86400)))
     [ "$_ir_log_deep_cutoff" -ge 0 ] || _ir_log_deep_cutoff=0
+    _ir_log_lookback_cutoff=$((_ir_log_now - (LOOKBACK_DAYS * 86400)))
+    [ "$_ir_log_lookback_cutoff" -ge 0 ] || _ir_log_lookback_cutoff=0
 
     # Shell pathname expansion preserves each pathname as one argument, so tabs
     # and newlines never enter the control TSV; only path_hex is written there.
@@ -352,9 +432,16 @@ module_logs_baseline() {
         _ir_journal_id="log_${_ir_log_index}"
         _ir_journal_out="$IR_ROOT/01_raw/logs/journal_lookback.raw"
         _ir_journal_err="$IR_ROOT/01_raw/logs/journal_lookback.stderr.raw"
+        if [ "$_ir_log_reference_valid" -eq 1 ]; then
+            _ir_journal_since="@$_ir_log_lookback_cutoff"
+            _ir_journal_decision=SELECTED_REFERENCE_EPOCH_LOOKBACK
+        else
+            _ir_journal_since="-${LOOKBACK_DAYS} days"
+            _ir_journal_decision=SELECTED_HOST_RELATIVE_LOOKBACK
+        fi
         ir_run_bounded_command "$ACTION_TIMEOUT_SEC" "$MAX_PERSISTENCE_TREE_BYTES" \
             "$_ir_journal_out" "$_ir_journal_err" \
-            journalctl --no-pager -o short-iso-precise --since "-${LOOKBACK_DAYS} days"
+            journalctl --no-pager -o short-iso-precise --since "$_ir_journal_since"
         _ir_journal_rc=$?
         _ir_journal_refs=''
         if [ -f "$_ir_journal_out" ]; then
@@ -372,8 +459,8 @@ module_logs_baseline() {
             125) _ir_journal_status=BOUNDED_BYTES; _ir_journal_gap=OUTPUT_LIMIT; _ir_log_bounded=$((_ir_log_bounded + 1)); _ir_log_bounded_bytes=$((_ir_log_bounded_bytes + 1)) ;;
             *) _ir_journal_status=PARTIAL; _ir_journal_gap=COMMAND_FAILED; _ir_log_fail=$((_ir_log_fail + 1)) ;;
         esac
-        printf '%s\tJOURNALCTL_RENDERED\tNOT_APPLICABLE\tNOT_APPLICABLE\tNOT_APPLICABLE\tSELECTED_LOOKBACK_WINDOW\t%s\tRENDERED_TEXT\t%s\t%s\t%s\n' \
-            "$_ir_journal_id" "$_ir_journal_status" "${_ir_journal_refs:-NONE}" \
+        printf '%s\tJOURNALCTL_RENDERED\tNOT_APPLICABLE\tNOT_APPLICABLE\tNOT_APPLICABLE\tNOT_APPLICABLE\tNOT_APPLICABLE\t%s\t%s\t%s\tRENDERED_TEXT\t%s\t%s\t%s\n' \
+            "$_ir_journal_id" "$_ir_journal_decision" "$_ir_journal_status" "$_ir_journal_status" "${_ir_journal_refs:-NONE}" \
             "$_ir_journal_gap" "$DEEP_LOOKBACK_DAYS" >> "$IR_ROOT/01_raw/logs/source_index.tsv"
 
         ir_run_bounded_command 30 "$MAX_LOG_FILE_BYTES" \
@@ -393,6 +480,8 @@ module_logs_baseline() {
     ir_record_output 01_raw/logs/source_index.tsv
     if [ "$_ir_log_index" -eq 0 ]; then
         ir_set_action_status EMPTY_VALIDATED NO_LOG_SOURCE_PRESENT
+    elif [ "$_ir_log_identity_changed" -gt 0 ]; then
+        ir_set_action_status PARTIAL LOG_SOURCE_IDENTITY_CHANGED
     elif [ "$_ir_log_fail" -gt 0 ]; then
         ir_set_action_status PARTIAL SOME_LOG_SOURCES_FAILED
     elif [ $((_ir_log_bounded_time + _ir_log_omitted_time)) -gt 0 ]; then
@@ -403,11 +492,14 @@ module_logs_baseline() {
         ir_set_action_status BOUNDED_COUNT LOG_ACQUISITION_COUNT_BOUND
     elif [ "$_ir_log_omitted_window" -gt 0 ]; then
         ir_set_action_status SUCCESS LOG_BASELINE_CAPTURED_POLICY_FILTERED
+    elif [ "$_ir_log_identity_degraded" -gt 0 ]; then
+        ir_set_action_status SUCCESS LOG_BASELINE_CAPTURED_IDENTITY_DEGRADED
     else
         ir_set_action_status SUCCESS LOG_BASELINE_CAPTURED
     fi
-    printf 'log_sources=%s complete=%s bounded=%s omitted=%s policy_omitted_window=%s bounded_time=%s bounded_bytes=%s bounded_count=%s failures=%s deep_lookback_days=%s\n' \
-        "$_ir_log_index" "$_ir_log_ok" "$_ir_log_bounded" "$_ir_log_omitted" \
+    printf 'log_sources=%s complete=%s identity_degraded=%s identity_changed=%s bounded=%s omitted=%s policy_omitted_window=%s bounded_time=%s bounded_bytes=%s bounded_count=%s failures=%s deep_lookback_days=%s\n' \
+        "$_ir_log_index" "$_ir_log_ok" "$_ir_log_identity_degraded" "$_ir_log_identity_changed" \
+        "$_ir_log_bounded" "$_ir_log_omitted" \
         "$_ir_log_omitted_window" "$((_ir_log_bounded_time + _ir_log_omitted_time))" \
         "$((_ir_log_bounded_bytes + _ir_log_omitted_bytes))" \
         "$((_ir_log_bounded_count + _ir_log_omitted_count))" \

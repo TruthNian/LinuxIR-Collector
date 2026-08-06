@@ -14,13 +14,74 @@ class ArchiveSafetyError(RuntimeError):
     pass
 
 
+_GIB = 1024**3
+
+# Public collector envelope for the extended profile.  These values are kept
+# explicit here because the offline analyzer is intentionally usable without a
+# collector source checkout.  tests/test_archive_limits_contract.py binds them
+# back to collector/core/policy.sh and to the process snapshot structure so a
+# collector policy change cannot silently make a valid package unanalyzable.
+COLLECTOR_EXTENDED_MAX_PROCESS_COUNT = 131_072
+COLLECTOR_EXTENDED_RAW_BUDGET_BYTES = 32 * _GIB
+COLLECTOR_EXTENDED_FINALIZE_RESERVE_BYTES = 2 * _GIB
+COLLECTOR_EXTENDED_MAX_ARCHIVE_BYTES = 64 * _GIB
+
+# The core process snapshot captures ten /proc files and eleven readlink
+# observations per process.  Compaction retains three files loose in the outer
+# package and stores the complete tree in one uncompressed tar member.
+PROCESS_RAW_CAPTURE_FILES_PER_PROCESS = 21
+PROCESS_RAW_RETAINED_FILES_PER_PROCESS = 3
+
+
+def _next_power_of_two(value: int) -> int:
+    if value <= 0:
+        raise ValueError("value must be positive")
+    return 1 << (value - 1).bit_length()
+
+
+# A tar contains the process-tree directory and, for each process, one
+# directory plus its files.  Round the exact collector requirement upward to a
+# power of two: limits remain deterministic and finite while tolerating tar
+# implementation metadata without resorting to an effectively unbounded cap.
+COLLECTOR_PROCESS_BUNDLE_MEMBER_REQUIREMENT = 1 + COLLECTOR_EXTENDED_MAX_PROCESS_COUNT * (
+    1 + PROCESS_RAW_CAPTURE_FILES_PER_PROCESS
+)
+DEFAULT_MAX_PROCESS_BUNDLE_MEMBERS = _next_power_of_two(
+    COLLECTOR_PROCESS_BUNDLE_MEMBER_REQUIREMENT
+)
+
+# The outer package retains one process directory plus three loose contract
+# files per observed process.  Give non-process evidence an equal member-count
+# envelope and round upward.  This covers the public extended core contract but
+# still bounds the dictionaries populated while inspecting an untrusted tar.
+COLLECTOR_OUTER_PROCESS_MEMBER_REQUIREMENT = 1 + COLLECTOR_EXTENDED_MAX_PROCESS_COUNT * (
+    1 + PROCESS_RAW_RETAINED_FILES_PER_PROCESS
+)
+DEFAULT_MAX_ARCHIVE_MEMBERS = _next_power_of_two(
+    2 * COLLECTOR_OUTER_PROCESS_MEMBER_REQUIREMENT
+)
+
+# A process bundle can consume nearly the entire raw budget as one member.
+# Total logical content receives power-of-two headroom above raw collection plus
+# the reserved finalization envelope; the result is 64 GiB for the current
+# public extended policy.
+DEFAULT_MAX_MEMBER_BYTES = COLLECTOR_EXTENDED_RAW_BUDGET_BYTES
+DEFAULT_MAX_TOTAL_BYTES = _next_power_of_two(
+    COLLECTOR_EXTENDED_RAW_BUDGET_BYTES + COLLECTOR_EXTENDED_FINALIZE_RESERVE_BYTES
+)
+
+
 @dataclass(frozen=True)
 class ArchiveLimits:
-    max_members: int = 250_000
-    max_member_bytes: int = 8 * 1024**3
-    max_total_bytes: int = 64 * 1024**3
+    max_members: int = DEFAULT_MAX_ARCHIVE_MEMBERS
+    max_member_bytes: int = DEFAULT_MAX_MEMBER_BYTES
+    max_total_bytes: int = DEFAULT_MAX_TOTAL_BYTES
     max_path_bytes: int = 4096
     max_compression_ratio: int = 2000
+    # New limits are appended to preserve the positional meaning of the five
+    # fields exposed by earlier analyzer releases.
+    max_archive_bytes: int = COLLECTOR_EXTENDED_MAX_ARCHIVE_BYTES
+    max_process_bundle_members: int = DEFAULT_MAX_PROCESS_BUNDLE_MEMBERS
 
 
 @dataclass
@@ -92,7 +153,15 @@ class EvidenceSource:
         if self.path.is_dir():
             self._inspect_directory()
         elif self.path.is_file():
-            self._inspect_tar()
+            try:
+                self._inspect_tar()
+            except BaseException:
+                # Construction can fail after tarfile.open() (for example on
+                # a traversal member or a byte/member limit).  Close the
+                # partially initialized stream because no context manager will
+                # be entered when __init__ raises.
+                self.close()
+                raise
         else:
             raise FileNotFoundError(self.path)
 
@@ -182,6 +251,9 @@ class EvidenceSource:
         self.inspection.root_prefix = ""
 
     def _inspect_tar(self) -> None:
+        archive_bytes = self.path.stat().st_size
+        if archive_bytes > self.limits.max_archive_bytes:
+            raise ArchiveSafetyError("archive bytes exceed configured limit")
         self._tar = tarfile.open(self.path, mode="r:*")
         regular_names: list[str] = []
         for member in self._tar:
@@ -222,7 +294,7 @@ class EvidenceSource:
             self._members[safe] = member
             regular_names.append(safe)
         self.inspection.root_prefix = self._common_root(regular_names)
-        compressed = self.path.stat().st_size
+        compressed = archive_bytes
         if (
             compressed > 0
             and self.inspection.total_uncompressed_bytes > 512 * 1024**2

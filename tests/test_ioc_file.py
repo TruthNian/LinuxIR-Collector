@@ -24,7 +24,7 @@ base="{temp}"
 out="$base/out"
 ioc_file="$base/iocs.txt"
 mkdir -p "$out"
-printf 'alpha.example\\n\\n198.51.100.23\\nalpha.example\\n' > "$ioc_file"
+printf 'alpha.example\\r\\n\\r\\n198.51.100.23\\r\\nalpha.example\\r\\n' > "$ioc_file"
 # main.sh is the final entrypoint in the generated script. Load only its
 # definitions for this focused argument/IOC contract test.
 sed -e '/^if \\[ "\\${{IR_INTERNAL_ACTION_WORKER:-0}}" = 1/,$d' \\

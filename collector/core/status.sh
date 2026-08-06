@@ -112,9 +112,11 @@ ir_derive_package_states() {
         SAMPLE_STATE=INCOMPLETE
     fi
 
-    if [ "${NO_HOST_ADVISORY:-0}" -eq 1 ]; then
-        HOST_ADVISORY_STATE=DISABLED
-    elif [ "${IR_ADVISORY_FAILED:-0}" -gt 0 ]; then
+    # Host advisory state reports what was actually produced.  The legacy
+    # --no-host-advisory flag is deliberately unable to suppress candidate
+    # promotion or hide advisory failures because both would reduce or
+    # misrepresent the acquired evidence.
+    if [ "${IR_ADVISORY_FAILED:-0}" -gt 0 ]; then
         HOST_ADVISORY_STATE=FAILED
     elif [ "${IR_ADVISORY_PARTIAL:-0}" -gt 0 ]; then
         HOST_ADVISORY_STATE=PARTIAL

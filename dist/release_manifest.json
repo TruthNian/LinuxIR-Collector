@@ -1,74 +1,74 @@
 {
-  "release_id": "linux-ir-v0.1.2",
-  "product_version": "0.1.2",
-  "stability": "stable",
-  "schema_version": "15.2",
-  "collector_api": "15.2",
-  "analyzer_api": "15.2",
+  "release_id": "linux-ir-v0.1.3-dev.1",
+  "product_version": "0.1.3-dev.1",
+  "stability": "development",
+  "schema_version": "15.3",
+  "collector_api": "15.3",
+  "analyzer_api": "15.3",
   "collector": {
-    "path": "collect_linux_ir_universal_0.1.2.sh",
-    "sha256": "3934b2e0864d5b3e4fbdf109ea7ce2e76f5b0ef15320d6f0ccca41fb11675629",
-    "bytes": 305608,
+    "path": "collect_linux_ir_universal_0.1.3-dev.1.sh",
+    "sha256": "977dc6e69e262878ac32ef2648e807b7c138fff38229b2592c125c5601b914e7",
+    "bytes": 449781,
     "source_order": [
       {
         "path": "collector/core/common.sh",
-        "bytes": 22799
+        "bytes": 43251
       },
       {
         "path": "collector/core/policy.sh",
-        "bytes": 4792
+        "bytes": 5818
       },
       {
         "path": "collector/core/budget.sh",
-        "bytes": 12212
+        "bytes": 39848
       },
       {
         "path": "collector/core/action_runner.sh",
-        "bytes": 26552
+        "bytes": 32006
       },
       {
         "path": "collector/core/status.sh",
-        "bytes": 7240
+        "bytes": 7415
       },
       {
         "path": "collector/modules/precheck.sh",
-        "bytes": 7374
+        "bytes": 12671
       },
       {
         "path": "collector/modules/network.sh",
-        "bytes": 2621
+        "bytes": 6156
       },
       {
         "path": "collector/modules/volatile.sh",
-        "bytes": 17448
+        "bytes": 36894
       },
       {
         "path": "collector/modules/samples.sh",
-        "bytes": 30809
+        "bytes": 33645
       },
       {
         "path": "collector/modules/transactions.sh",
-        "bytes": 22763
+        "bytes": 22674
       },
       {
         "path": "collector/modules/kernel.sh",
-        "bytes": 2793
+        "bytes": 5622
       },
       {
         "path": "collector/modules/accounts.sh",
-        "bytes": 8645
+        "bytes": 12787
       },
       {
         "path": "collector/modules/persistence.sh",
-        "bytes": 21556
+        "bytes": 36757
       },
       {
         "path": "collector/modules/logs.sh",
-        "bytes": 19893
+        "bytes": 24456
       },
       {
         "path": "collector/modules/filesystem.sh",
-        "bytes": 23772
+        "bytes": 26826
       },
       {
         "path": "collector/modules/file_preservation.sh",
@@ -76,15 +76,15 @@
       },
       {
         "path": "collector/modules/containers.sh",
-        "bytes": 2049
+        "bytes": 4911
       },
       {
         "path": "collector/modules/finalize.sh",
-        "bytes": 32442
+        "bytes": 54439
       },
       {
         "path": "collector/main.sh",
-        "bytes": 20190
+        "bytes": 23929
       }
     ]
   },

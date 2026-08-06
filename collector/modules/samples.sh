@@ -4,6 +4,24 @@ ir_sample_lifecycle_append() {
         >> "$IR_ROOT/03_samples/sample_lifecycle.tsv"
 }
 
+ir_sample_identity_append() {
+    _ir_sia_source=$1
+    _ir_sia_pre_provider=$2
+    _ir_sia_pre_strength=$3
+    _ir_sia_post_provider=$4
+    _ir_sia_post_strength=$5
+    _ir_sia_state=$6
+    _ir_sia_file="$IR_ROOT/03_samples/source_identities.tsv"
+    if [ ! -f "$_ir_sia_file" ]; then
+        printf 'source_id\tpre_provider\tpre_strength\tpost_provider\tpost_strength\tidentity_state\n' \
+            > "$_ir_sia_file" || return 1
+    fi
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
+        "$_ir_sia_source" "$_ir_sia_pre_provider" "$_ir_sia_pre_strength" \
+        "$_ir_sia_post_provider" "$_ir_sia_post_strength" "$_ir_sia_state" \
+        >> "$_ir_sia_file"
+}
+
 ir_sample_terminal() {
     _ir_st_source=$1
     _ir_st_process=$2
@@ -143,7 +161,7 @@ ir_sample_source_inner() {
     # decision so a sequence of failed copies cannot bypass the sample budget.
     ir_refresh_sample_budget_from_artifacts 2>/dev/null || :
 
-    if _ir_ss_pre=$(ir_stat_identity_bounded "$_ir_ss_locator" "${SAMPLE_ITEM_TIMEOUT_SEC:-$ACTION_TIMEOUT_SEC}" 2>/dev/null); then
+    if _ir_ss_pre=$(ir_file_identity_bounded "$_ir_ss_locator" "${SAMPLE_ITEM_TIMEOUT_SEC:-$ACTION_TIMEOUT_SEC}" 2>/dev/null); then
         _ir_ss_pre_rc=0
     else
         _ir_ss_pre_rc=$?
@@ -153,7 +171,7 @@ ir_sample_source_inner() {
         case $_ir_ss_pre_rc in
             124) _ir_ss_pre_state=BOUNDED_TIME; _ir_ss_pre_outcome=BOUNDED_TIME; _ir_ss_pre_gap=SOURCE_STAT_TIMEOUT ;;
             125) _ir_ss_pre_state=BOUNDED_BYTES; _ir_ss_pre_outcome=BOUNDED_BYTES; _ir_ss_pre_gap=SOURCE_STAT_OUTPUT_LIMIT ;;
-            127) _ir_ss_pre_state=UNSUPPORTED; _ir_ss_pre_outcome=UNSUPPORTED; _ir_ss_pre_gap=STAT_UNAVAILABLE ;;
+            127) _ir_ss_pre_state=UNSUPPORTED; _ir_ss_pre_outcome=UNSUPPORTED; _ir_ss_pre_gap=IDENTITY_PROVIDER_UNAVAILABLE ;;
             *) _ir_ss_pre_state=DENIED; _ir_ss_pre_outcome=DENIED; _ir_ss_pre_gap=SOURCE_NOT_READABLE ;;
         esac
         ir_sample_lifecycle_append "$_ir_ss_source_id" SOURCE_PRECHECK "$_ir_ss_pre_state" "$_ir_ss_locator_ref" NONE 0
@@ -165,23 +183,31 @@ ir_sample_source_inner() {
             *) IR_SAMPLE_INCOMPLETE_COUNT=$((IR_SAMPLE_INCOMPLETE_COUNT + 1)); return 13 ;;
         esac
     fi
-    _ir_ss_saved_ifs=$IFS
-    IFS=:
-    set -- $_ir_ss_pre
-    IFS=$_ir_ss_saved_ifs
-    _ir_ss_size=${3:-0}
-    if ! ir_is_uint "$_ir_ss_size"; then
+    if ! ir_identity_decode "$_ir_ss_pre"; then
         ir_sample_lifecycle_append "$_ir_ss_source_id" SOURCE_PRECHECK ERROR "$_ir_ss_locator_ref" NONE 0
         ir_sample_terminal "$_ir_ss_source_id" "$_ir_ss_process_id" "$_ir_ss_kind" \
             "$_ir_ss_locator_ref" NONE 0 NONE IDENTITY_PARSE_ERROR "$_ir_ss_binding_ref" \
-            "$_ir_ss_requirement" INCOMPLETE NONE UNKNOWN SOURCE_SIZE_INVALID
+            "$_ir_ss_requirement" INCOMPLETE NONE UNKNOWN SOURCE_IDENTITY_INVALID
         IR_SAMPLE_INCOMPLETE_COUNT=$((IR_SAMPLE_INCOMPLETE_COUNT + 1))
         return 1
     fi
-    ir_sample_lifecycle_append "$_ir_ss_source_id" SOURCE_PRECHECK PRESENT "$_ir_ss_locator_ref" NONE "$_ir_ss_size"
+    _ir_ss_size=$IR_IDENTITY_SIZE
+    _ir_ss_pre_provider=$IR_IDENTITY_PROVIDER
+    _ir_ss_pre_strength=$IR_IDENTITY_STRENGTH
+    if ir_is_uint "$_ir_ss_size"; then
+        _ir_ss_size_known=1
+        _ir_ss_lifecycle_size=$_ir_ss_size
+    else
+        _ir_ss_size_known=0
+        _ir_ss_lifecycle_size=0
+    fi
+    ir_sample_lifecycle_append "$_ir_ss_source_id" SOURCE_PRECHECK PRESENT "$_ir_ss_locator_ref" NONE "$_ir_ss_lifecycle_size"
 
     _ir_ss_remaining=$(ir_remaining_sample_budget)
-    if [ "$_ir_ss_size" -gt "$MAX_SINGLE_SAMPLE_BYTES" ] || [ "$_ir_ss_size" -gt "$_ir_ss_remaining" ]; then
+    _ir_ss_copy_cap=$MAX_SINGLE_SAMPLE_BYTES
+    [ "$_ir_ss_remaining" -lt "$_ir_ss_copy_cap" ] && _ir_ss_copy_cap=$_ir_ss_remaining
+    if [ "$_ir_ss_copy_cap" -le 0 ] || \
+       { [ "$_ir_ss_size_known" -eq 1 ] && { [ "$_ir_ss_size" -gt "$MAX_SINGLE_SAMPLE_BYTES" ] || [ "$_ir_ss_size" -gt "$_ir_ss_remaining" ]; }; }; then
         ir_sample_lifecycle_append "$_ir_ss_source_id" COPY BOUNDED_BYTES "$_ir_ss_locator_ref" NONE 0
         ir_sample_terminal "$_ir_ss_source_id" "$_ir_ss_process_id" "$_ir_ss_kind" \
             "$_ir_ss_locator_ref" NONE 0 NONE BOUNDED_BYTES "$_ir_ss_binding_ref" \
@@ -193,23 +219,41 @@ ir_sample_source_inner() {
     _ir_ss_stage="$IR_ROOT/03_samples/staging/${_ir_ss_source_id}.part"
     _ir_ss_copy_stderr="${_ir_ss_stage}.stderr.raw"
     rm -f -- "$_ir_ss_stage" 2>/dev/null || :
-    if command -v dd >/dev/null 2>&1; then
-        _ir_ss_copy_limit=$((_ir_ss_size + 1048576))
-        [ "$_ir_ss_copy_limit" -gt 0 ] || _ir_ss_copy_limit=1048576
-        ir_run_bounded_command "$ACTION_TIMEOUT_SEC" "$_ir_ss_copy_limit" \
-            "$_ir_ss_stage" "$_ir_ss_copy_stderr" dd if="$_ir_ss_locator" bs=1048576
-        _ir_ss_copy_rc=$?
+    _ir_ss_copy_limit=$((_ir_ss_copy_cap + 1))
+    [ "$_ir_ss_copy_limit" -gt 0 ] || _ir_ss_copy_limit=1
+    if ir_copy_file_bounded "$_ir_ss_locator" "$_ir_ss_stage" "$ACTION_TIMEOUT_SEC" \
+        "$_ir_ss_copy_limit" "$_ir_ss_copy_stderr"; then
+        _ir_ss_copy_rc=0
     else
-        _ir_ss_copy_rc=127
+        _ir_ss_copy_rc=$?
     fi
     if [ "$_ir_ss_copy_rc" -ne 0 ]; then
         case $_ir_ss_copy_rc in
             124) _ir_ss_copy_state=BOUNDED_TIME; _ir_ss_terminal_outcome=BOUNDED_TIME; _ir_ss_gap=COPY_TIMEOUT ;;
             125) _ir_ss_copy_state=BOUNDED_BYTES; _ir_ss_terminal_outcome=BOUNDED_BYTES; _ir_ss_gap=SOURCE_GREW_OR_LIMIT ;;
-            127) _ir_ss_copy_state=UNSUPPORTED; _ir_ss_terminal_outcome=UNSUPPORTED; _ir_ss_gap=DD_UNAVAILABLE ;;
+            127) _ir_ss_copy_state=UNSUPPORTED; _ir_ss_terminal_outcome=UNSUPPORTED; _ir_ss_gap=COPY_PROVIDER_UNAVAILABLE ;;
             *) _ir_ss_copy_state=COPY_ERROR; _ir_ss_terminal_outcome=INCOMPLETE; _ir_ss_gap=COPY_FAILED ;;
         esac
         _ir_ss_partial_bytes=$(ir_file_bytes "$_ir_ss_stage" 2>/dev/null) || _ir_ss_partial_bytes=0
+        if [ "$_ir_ss_partial_bytes" -gt "$_ir_ss_copy_cap" ] && [ "$_ir_ss_copy_cap" -gt 0 ]; then
+            _ir_ss_partial_trim="${_ir_ss_stage}.bounded.$$"
+            _ir_ss_partial_trim_err="${_ir_ss_partial_trim}.stderr.raw"
+            if ir_copy_prefix_bounded "$_ir_ss_stage" "$_ir_ss_partial_trim" \
+                "$_ir_ss_copy_cap" "$ACTION_TIMEOUT_SEC" "$_ir_ss_partial_trim_err"; then
+                _ir_ss_trimmed_bytes=$(ir_file_bytes "$_ir_ss_partial_trim" 2>/dev/null) || _ir_ss_trimmed_bytes=0
+                if [ "$_ir_ss_trimmed_bytes" -le "$_ir_ss_copy_cap" ] && \
+                   mv -- "$_ir_ss_partial_trim" "$_ir_ss_stage" 2>/dev/null; then
+                    _ir_ss_partial_bytes=$_ir_ss_trimmed_bytes
+                else
+                    rm -f -- "$_ir_ss_stage" "$_ir_ss_partial_trim" 2>/dev/null || :
+                    _ir_ss_partial_bytes=0
+                fi
+            else
+                rm -f -- "$_ir_ss_stage" "$_ir_ss_partial_trim" 2>/dev/null || :
+                _ir_ss_partial_bytes=0
+            fi
+            rm -f -- "$_ir_ss_partial_trim_err" 2>/dev/null || :
+        fi
         _ir_ss_partial_ref=NONE
         _ir_ss_partial_level=NONE
         if [ "$_ir_ss_partial_bytes" -gt 0 ] && ir_sample_preserve_staging "$_ir_ss_stage"; then
@@ -229,7 +273,6 @@ ir_sample_source_inner() {
     fi
     _ir_ss_bytes=$(ir_file_bytes "$_ir_ss_stage")
     _ir_ss_remaining_after_copy=$(ir_remaining_sample_budget)
-    _ir_ss_copy_cap=$MAX_SINGLE_SAMPLE_BYTES
     [ "$_ir_ss_remaining_after_copy" -lt "$_ir_ss_copy_cap" ] && \
         _ir_ss_copy_cap=$_ir_ss_remaining_after_copy
     if [ "$_ir_ss_bytes" -gt "$_ir_ss_copy_cap" ]; then
@@ -297,11 +340,17 @@ ir_sample_source_inner() {
     fi
 
     _ir_ss_identity_bounded=0
-    if _ir_ss_post=$(ir_stat_identity_bounded "$_ir_ss_locator" "${SAMPLE_ITEM_TIMEOUT_SEC:-$ACTION_TIMEOUT_SEC}" 2>/dev/null); then
+    if _ir_ss_post=$(ir_file_identity_bounded "$_ir_ss_locator" "${SAMPLE_ITEM_TIMEOUT_SEC:-$ACTION_TIMEOUT_SEC}" 2>/dev/null); then
         _ir_ss_post_rc=0
     else
         _ir_ss_post_rc=$?
         _ir_ss_post=''
+    fi
+    _ir_ss_post_provider=UNAVAILABLE
+    _ir_ss_post_strength=UNKNOWN
+    if [ -n "$_ir_ss_post" ] && ir_identity_decode "$_ir_ss_post"; then
+        _ir_ss_post_provider=$IR_IDENTITY_PROVIDER
+        _ir_ss_post_strength=$IR_IDENTITY_STRENGTH
     fi
     if [ "$_ir_ss_post_rc" -eq 124 ] || [ "$_ir_ss_post_rc" -eq 125 ]; then
         _ir_ss_identity=UNKNOWN_BOUNDED
@@ -309,9 +358,13 @@ ir_sample_source_inner() {
         [ "$_ir_ss_post_rc" -eq 124 ] && _ir_ss_identity_bounded_state=BOUNDED_TIME || _ir_ss_identity_bounded_state=BOUNDED_BYTES
     elif [ -z "$_ir_ss_post" ] || [ "$_ir_ss_pre" != "$_ir_ss_post" ]; then
         _ir_ss_identity=CHANGED_DURING_READ
-    else
+    elif [ "$_ir_ss_pre_strength" = STRONG ] || [ "$_ir_ss_pre_strength" = CONTENT_STRONG ]; then
         _ir_ss_identity=STABLE
+    else
+        _ir_ss_identity=WEAK_IDENTITY
     fi
+    ir_sample_identity_append "$_ir_ss_source_id" "$_ir_ss_pre_provider" "$_ir_ss_pre_strength" \
+        "$_ir_ss_post_provider" "$_ir_ss_post_strength" "$_ir_ss_identity" || :
 
     _ir_ss_final_rel="03_samples/sha256/${_ir_ss_hash}.bin"
     _ir_ss_final="$IR_ROOT/$_ir_ss_final_rel"
@@ -422,7 +475,7 @@ ir_sample_source_inner() {
         IR_SAMPLE_BOUNDED_COUNT=$((IR_SAMPLE_BOUNDED_COUNT + 1))
         return 75
     fi
-    if [ "$_ir_ss_identity" != STABLE ]; then
+    if [ "$_ir_ss_identity" != STABLE ] && [ "$_ir_ss_identity" != WEAK_IDENTITY ]; then
         ir_sample_lifecycle_append "$_ir_ss_source_id" SOURCE_RECONCILIATION CHANGED_DURING_READ "$_ir_ss_locator_ref" "$_ir_ss_hash" "$_ir_ss_bytes"
         ir_sample_terminal "$_ir_ss_source_id" "$_ir_ss_process_id" "$_ir_ss_kind" \
             "$_ir_ss_locator_ref" "$_ir_ss_hash" "$_ir_ss_bytes" FULL CHANGED_DURING_READ "$_ir_ss_binding_ref" \
@@ -436,13 +489,13 @@ ir_sample_source_inner() {
         ir_sample_lifecycle_append "$_ir_ss_source_id" BINDING ERROR "$_ir_ss_final_rel" "$_ir_ss_hash" "$_ir_ss_bytes"
         ir_sample_terminal "$_ir_ss_source_id" "$_ir_ss_process_id" "$_ir_ss_kind" \
             "$_ir_ss_locator_ref" "$_ir_ss_hash" "$_ir_ss_bytes" FULL BINDING_ERROR "$_ir_ss_binding_ref" \
-            "$_ir_ss_requirement" INCOMPLETE "$_ir_ss_final_rel" STABLE BINDING_WRITE_FAILED
+            "$_ir_ss_requirement" INCOMPLETE "$_ir_ss_final_rel" "$_ir_ss_identity" BINDING_WRITE_FAILED
         IR_SAMPLE_INCOMPLETE_COUNT=$((IR_SAMPLE_INCOMPLETE_COUNT + 1))
         return 1
     fi
     ir_sample_terminal "$_ir_ss_source_id" "$_ir_ss_process_id" "$_ir_ss_kind" \
-        "$_ir_ss_locator_ref" "$_ir_ss_hash" "$_ir_ss_bytes" FULL STABLE "$_ir_ss_binding_ref" \
-        "$_ir_ss_requirement" COMPLETE "$_ir_ss_final_rel" STABLE NONE
+        "$_ir_ss_locator_ref" "$_ir_ss_hash" "$_ir_ss_bytes" FULL "$_ir_ss_identity" "$_ir_ss_binding_ref" \
+        "$_ir_ss_requirement" COMPLETE "$_ir_ss_final_rel" "$_ir_ss_identity" NONE
     IR_SAMPLE_COMPLETE_COUNT=$((IR_SAMPLE_COMPLETE_COUNT + 1))
     return 0
 }
@@ -574,6 +627,7 @@ module_priority_sample_validation() {
     ir_record_output 03_samples/sample_sources.tsv
     ir_record_output 03_samples/sample_lifecycle.tsv
     ir_record_output 03_samples/content_bindings.tsv
+    ir_record_output 03_samples/source_identities.tsv
     printf 'sources=%s missing=%s bad_hash=%s bad_size=%s\n' "$_ir_seen" "$_ir_missing" "$_ir_bad_hash" "$_ir_bad_size"
     return 0
 }

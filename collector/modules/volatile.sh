@@ -209,6 +209,409 @@ ir_select_candidates() {
     return 0
 }
 
+# The per-process tree is intentionally captured as ordinary files first.  That
+# makes every observation independently inspectable while the process is live
+# and ensures a failed optimization can never cost evidence.  Once the snapshot
+# is complete, the full tree may be sealed into one uncompressed tar to reduce
+# inode/directory-entry pressure in the outer evidence package.  Only the three
+# loose files used by cross-artifact contracts remain in-package; every other
+# original is atomically relocated to an external recovery tree, never deleted.
+ir_process_raw_compaction_state_write() {
+    _ir_prcs_state=$1
+    _ir_prcs_bundle=$2
+    _ir_prcs_source=$3
+    _ir_prcs_members=$4
+    _ir_prcs_retained=$5
+    _ir_prcs_removed=$6
+    _ir_prcs_remove_failures=$7
+    _ir_prcs_bytes=$8
+    _ir_prcs_detail=$9
+    _ir_prcs_diag=${10}
+    _ir_prcs_recovery_hex=${11}
+    _ir_prcs_path="$IR_ROOT/01_raw/volatile/process_raw_compaction.tsv"
+    {
+        printf 'snapshot_id\toptimization_state\tbundle_format\tbundle_ref\tsource_loose_file_count\tbundle_member_file_count\tretained_loose_file_count\trelocated_loose_file_count\trelocation_failure_count\tbundle_bytes\tdetail\tdiagnostic_ref\trecovery_path_hex\n'
+        printf '%s\t%s\tTAR_UNCOMPRESSED\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+            "$IR_SNAPSHOT_ID" "$_ir_prcs_state" "$_ir_prcs_bundle" "$_ir_prcs_source" \
+            "$_ir_prcs_members" "$_ir_prcs_retained" "$_ir_prcs_removed" \
+            "$_ir_prcs_remove_failures" "$_ir_prcs_bytes" \
+            "$_ir_prcs_detail" "$_ir_prcs_diag" "$_ir_prcs_recovery_hex"
+    } > "$_ir_prcs_path"
+}
+
+ir_process_raw_count_loose_files() {
+    _ir_prcr_tree=$1
+    _ir_prcr_count=0
+    for _ir_prcr_dir in "$_ir_prcr_tree"/*
+    do
+        [ -d "$_ir_prcr_dir" ] || continue
+        _ir_prcr_base=${_ir_prcr_dir##*/}
+        case $_ir_prcr_base in ''|*[!0-9_]*) continue ;; esac
+        for _ir_prcr_path in "$_ir_prcr_dir"/*
+        do
+            [ -f "$_ir_prcr_path" ] && _ir_prcr_count=$((_ir_prcr_count + 1))
+        done
+    done
+    printf '%s\n' "$_ir_prcr_count"
+}
+
+ir_process_raw_count_bundle_file_members() {
+    _ir_prcbm_list=$1
+    _ir_prcbm_count=0
+    [ -r "$_ir_prcbm_list" ] || return 1
+    while IFS= read -r _ir_prcbm_member || [ -n "$_ir_prcbm_member" ]
+    do
+        case $_ir_prcbm_member in
+            ./processes/*/*|processes/*/*)
+                case $_ir_prcbm_member in */) : ;; *) _ir_prcbm_count=$((_ir_prcbm_count + 1)) ;; esac
+                ;;
+        esac
+    done < "$_ir_prcbm_list"
+    printf '%s\n' "$_ir_prcbm_count"
+}
+
+ir_process_raw_tree_disk_bytes() {
+    _ir_prtd_tree=$1
+    command -v du >/dev/null 2>&1 || return 1
+    _ir_prtd_value=$(du -sk -- "$_ir_prtd_tree" 2>/dev/null) || \
+        _ir_prtd_value=$(du -sk "$_ir_prtd_tree" 2>/dev/null) || return 1
+    set -- $_ir_prtd_value
+    ir_is_uint "${1-}" || return 1
+    printf '%s\n' $((${1} * 1024))
+}
+
+ir_process_raw_relocate_redundant_loose_files() {
+    _ir_prr_tree=$1
+    _ir_prr_survivors=$2
+    IR_PROCESS_RAW_REMOVED_COUNT=0
+    IR_PROCESS_RAW_REMOVE_FAILURES=0
+    _ir_prr_recovery=$3
+    : > "$_ir_prr_survivors" || return 1
+    mkdir -p -- "$_ir_prr_recovery" || return 1
+    for _ir_prr_dir in "$_ir_prr_tree"/*
+    do
+        [ -d "$_ir_prr_dir" ] || continue
+        _ir_prr_base=${_ir_prr_dir##*/}
+        case $_ir_prr_base in ''|*[!0-9_]*) continue ;; esac
+        _ir_prr_recovery_dir="$_ir_prr_recovery/$_ir_prr_base"
+        mkdir -p -- "$_ir_prr_recovery_dir" || return 1
+        for _ir_prr_path in "$_ir_prr_dir"/*
+        do
+            [ -f "$_ir_prr_path" ] || continue
+            _ir_prr_name=${_ir_prr_path##*/}
+            case $_ir_prr_name in status.raw|cmdline.raw|link_exe.raw) continue ;; esac
+            _ir_prr_destination="$_ir_prr_recovery_dir/$_ir_prr_name"
+            if [ ! -e "$_ir_prr_destination" ] && \
+               mv -- "$_ir_prr_path" "$_ir_prr_destination" 2>/dev/null && \
+               [ ! -e "$_ir_prr_path" ] && [ -f "$_ir_prr_destination" ]; then
+                IR_PROCESS_RAW_REMOVED_COUNT=$((IR_PROCESS_RAW_REMOVED_COUNT + 1))
+            else
+                IR_PROCESS_RAW_REMOVE_FAILURES=$((IR_PROCESS_RAW_REMOVE_FAILURES + 1))
+                printf '%s\n' "${_ir_prr_path#"$IR_ROOT"/}" >> "$_ir_prr_survivors" || return 1
+            fi
+        done
+    done
+}
+
+ir_process_raw_reconcile_artifact_refs() {
+    _ir_prar_refs="$IR_CURRENT_ACTION_DIR/artifact_refs.txt"
+    _ir_prar_tmp="${_ir_prar_refs}.tmp.$$"
+    : > "$_ir_prar_tmp" || return 1
+    if [ -r "$_ir_prar_refs" ]; then
+        while IFS= read -r _ir_prar_ref || [ -n "$_ir_prar_ref" ]
+        do
+            [ -n "$_ir_prar_ref" ] || continue
+            case $_ir_prar_ref in
+                01_raw/volatile/processes/*)
+                    _ir_prar_name=${_ir_prar_ref##*/}
+                    case $_ir_prar_name in
+                        status.raw|cmdline.raw|link_exe.raw) : ;;
+                        *) continue ;;
+                    esac
+                    [ -f "$IR_ROOT/$_ir_prar_ref" ] || continue
+                    ;;
+            esac
+            printf '%s\n' "$_ir_prar_ref" >> "$_ir_prar_tmp" || {
+                rm -f -- "$_ir_prar_tmp" 2>/dev/null || :
+                return 1
+            }
+        done < "$_ir_prar_refs"
+    fi
+    mv -- "$_ir_prar_tmp" "$_ir_prar_refs" || {
+        rm -f -- "$_ir_prar_tmp" 2>/dev/null || :
+        return 1
+    }
+    IR_ACTION_OUTPUT_COUNT=0
+    while IFS= read -r _ir_prar_ref || [ -n "$_ir_prar_ref" ]
+    do
+        [ -n "$_ir_prar_ref" ] && IR_ACTION_OUTPUT_COUNT=$((IR_ACTION_OUTPUT_COUNT + 1))
+    done < "$_ir_prar_refs"
+    return 0
+}
+
+ir_compact_process_raw_tree() {
+    _ir_prc_tree="$IR_ROOT/01_raw/volatile/processes"
+    _ir_prc_parent="$IR_ROOT/01_raw/volatile"
+    _ir_prc_bundle_rel=01_raw/volatile/process_raw_full.tar
+    _ir_prc_bundle="$IR_ROOT/$_ir_prc_bundle_rel"
+    _ir_prc_tmp="${_ir_prc_bundle}.tmp.$$"
+    _ir_prc_create_err="$IR_CURRENT_ACTION_DIR/process_raw_bundle_create.stderr.raw"
+    _ir_prc_verify_out="$IR_CURRENT_ACTION_DIR/process_raw_bundle_verify.members.raw"
+    _ir_prc_verify_err="$IR_CURRENT_ACTION_DIR/process_raw_bundle_verify.stderr.raw"
+    _ir_prc_compare_out="$IR_CURRENT_ACTION_DIR/process_raw_bundle_compare.stdout.raw"
+    _ir_prc_compare_err="$IR_CURRENT_ACTION_DIR/process_raw_bundle_compare.stderr.raw"
+    _ir_prc_survivors="$IR_CURRENT_ACTION_DIR/process_raw_cleanup_survivors.refs.raw"
+    _ir_prc_recovery_root=${IR_PROCESS_RAW_RECOVERY_ROOT:-${IR_ROOT}.process_raw_recovery}
+    _ir_prc_recovery_tree="$_ir_prc_recovery_root/01_raw/volatile/processes"
+    _ir_prc_state=FAILED
+    _ir_prc_detail=NOT_ATTEMPTED
+    _ir_prc_diag=NONE
+    _ir_prc_bundle_ref=NONE
+    _ir_prc_bundle_bytes=0
+    _ir_prc_temp_bytes=0
+    _ir_prc_removed=0
+    _ir_prc_remove_failures=0
+    _ir_prc_retained=UNKNOWN
+    _ir_prc_source=UNKNOWN
+    _ir_prc_members=UNKNOWN
+    _ir_prc_recovery_hex=NONE
+    rm -f -- "$_ir_prc_tmp" "$_ir_prc_create_err" "$_ir_prc_verify_out" \
+        "$_ir_prc_verify_err" "$_ir_prc_compare_out" "$_ir_prc_compare_err" \
+        "$_ir_prc_survivors" 2>/dev/null || :
+
+    while :
+    do
+        if [ ! -d "$_ir_prc_tree" ]; then
+            _ir_prc_state=SKIPPED
+            _ir_prc_detail=PROCESS_RAW_TREE_UNAVAILABLE
+            break
+        fi
+        if ! command -v tar >/dev/null 2>&1; then
+            _ir_prc_state=SKIPPED
+            _ir_prc_detail=TAR_UNAVAILABLE
+            break
+        fi
+        if [ "${NO_ARCHIVE:-0}" -eq 1 ]; then
+            _ir_prc_state=SKIPPED
+            _ir_prc_detail=DIRECTORY_ONLY_MODE_PRESERVES_LOOSE_FILES
+            break
+        fi
+        if [ -e "$_ir_prc_recovery_root" ]; then
+            _ir_prc_state=SKIPPED
+            _ir_prc_detail=RECOVERY_PATH_ALREADY_EXISTS
+            break
+        fi
+        _ir_prc_source=$(ir_process_raw_count_loose_files "$_ir_prc_tree" 2>/dev/null) || _ir_prc_source=UNKNOWN
+        if ! ir_is_uint "$_ir_prc_source"; then
+            _ir_prc_state=FAILED
+            _ir_prc_detail=SOURCE_FILE_COUNT_FAILED
+            break
+        fi
+        if [ "$_ir_prc_source" -eq 0 ]; then
+            _ir_prc_state=SKIPPED
+            _ir_prc_detail=NO_PROCESS_RAW_FILES
+            break
+        fi
+        _ir_prc_tree_bytes=$(ir_process_raw_tree_disk_bytes "$_ir_prc_tree" 2>/dev/null) || _ir_prc_tree_bytes=UNKNOWN
+        if ! ir_is_uint "$_ir_prc_tree_bytes" || \
+           { [ "${IR_EVIDENCE_BUDGET_ENFORCED:-0}" = 1 ] && \
+             ! ir_remaining_evidence_budget >/dev/null 2>&1; }; then
+            _ir_prc_state=SKIPPED
+            _ir_prc_detail=TEMP_BUNDLE_BUDGET_UNMEASURABLE
+            break
+        fi
+        # The tar limit is derived from the already captured tree rather than
+        # reusing the whole-package budget. Allocated source bytes plus one KiB
+        # per member safely covers tar headers/alignment; the final +1 avoids
+        # treating an exact successful bound as truncation.
+        _ir_prc_limit=$((_ir_prc_tree_bytes + (_ir_prc_source * 1024) + 1048576 + 1))
+        if [ "${IR_EVIDENCE_BUDGET_ENFORCED:-0}" = 1 ] && \
+           [ "${IR_EVIDENCE_REMAINING_BYTES:-0}" -le 0 ]; then
+            _ir_prc_state=BOUNDED_BYTES
+            _ir_prc_detail=TEMP_BUNDLE_WOULD_EXCEED_RAW_BUDGET
+            break
+        fi
+        if [ "${IR_EVIDENCE_BUDGET_ENFORCED:-0}" = 1 ]; then
+            [ "$_ir_prc_limit" -le "$IR_EVIDENCE_REMAINING_BYTES" ] || \
+                _ir_prc_limit=$IR_EVIDENCE_REMAINING_BYTES
+        fi
+        _ir_prc_remaining=$(ir_remaining_action_seconds 2>/dev/null) || _ir_prc_remaining=0
+        if [ "$_ir_prc_remaining" -le 6 ]; then
+            _ir_prc_state=BOUNDED_TIME
+            _ir_prc_detail=INSUFFICIENT_ACTION_TIME
+            break
+        fi
+        _ir_prc_timeout=$((_ir_prc_remaining - 5))
+        if ir_run_bounded_command "$_ir_prc_timeout" "$_ir_prc_limit" \
+            "$_ir_prc_tmp" "$_ir_prc_create_err" \
+            tar -cf - -C "$_ir_prc_parent" ./processes; then
+            _ir_prc_create_rc=0
+        else
+            _ir_prc_create_rc=$?
+        fi
+        case $_ir_prc_create_rc in
+            0) : ;;
+            124) _ir_prc_state=BOUNDED_TIME; _ir_prc_detail=TAR_CREATE_TIMEOUT; break ;;
+            125) _ir_prc_state=BOUNDED_BYTES; _ir_prc_detail=TAR_CREATE_OUTPUT_LIMIT; break ;;
+            *) _ir_prc_state=FAILED; _ir_prc_detail=TAR_CREATE_FAILED; break ;;
+        esac
+        if [ ! -s "$_ir_prc_tmp" ]; then
+            _ir_prc_state=FAILED
+            _ir_prc_detail=TAR_CREATE_EMPTY
+            break
+        fi
+        _ir_prc_temp_bytes=$(ir_file_bytes "$_ir_prc_tmp" 2>/dev/null) || _ir_prc_temp_bytes=UNKNOWN
+        if ! ir_is_uint "$_ir_prc_temp_bytes"; then
+            _ir_prc_state=FAILED
+            _ir_prc_detail=TEMP_BUNDLE_SIZE_UNMEASURABLE
+            break
+        fi
+        if [ "${IR_EVIDENCE_BUDGET_ENFORCED:-0}" = 1 ] && \
+           ! ir_evidence_budget_postwrite_check; then
+            _ir_prc_state=BOUNDED_BYTES
+            _ir_prc_detail=TEMP_BUNDLE_${IR_EVIDENCE_POSTWRITE_STATE:-BUDGET_VIOLATION}
+            break
+        fi
+        _ir_prc_verify_limit=$((_ir_prc_source * 512 + 1048576 + 1))
+        _ir_prc_remaining=$(ir_remaining_action_seconds 2>/dev/null) || _ir_prc_remaining=0
+        if [ "$_ir_prc_remaining" -le 4 ]; then
+            _ir_prc_state=BOUNDED_TIME
+            _ir_prc_detail=VERIFY_TIME_UNAVAILABLE
+            break
+        fi
+        _ir_prc_timeout=$((_ir_prc_remaining - 3))
+        if ir_run_bounded_command "$_ir_prc_timeout" "$_ir_prc_verify_limit" \
+            "$_ir_prc_verify_out" "$_ir_prc_verify_err" tar -tf "$_ir_prc_tmp"; then
+            _ir_prc_verify_rc=0
+        else
+            _ir_prc_verify_rc=$?
+        fi
+        case $_ir_prc_verify_rc in
+            0) : ;;
+            124) _ir_prc_state=BOUNDED_TIME; _ir_prc_detail=TAR_VERIFY_TIMEOUT; break ;;
+            125) _ir_prc_state=BOUNDED_BYTES; _ir_prc_detail=TAR_VERIFY_OUTPUT_LIMIT; break ;;
+            *) _ir_prc_state=FAILED; _ir_prc_detail=TAR_VERIFY_FAILED; break ;;
+        esac
+        _ir_prc_members=$(ir_process_raw_count_bundle_file_members "$_ir_prc_verify_out" 2>/dev/null) || _ir_prc_members=UNKNOWN
+        if ! ir_is_uint "$_ir_prc_members"; then
+            _ir_prc_state=FAILED
+            _ir_prc_detail=TAR_MEMBER_COUNT_FAILED
+            break
+        fi
+        if [ "$_ir_prc_members" -ne "$_ir_prc_source" ]; then
+            _ir_prc_state=FAILED
+            _ir_prc_detail=TAR_MEMBER_COUNT_MISMATCH
+            break
+        fi
+        # Listing the archive is not enough to justify deleting originals.
+        # A functional tar compare must confirm metadata and payload equality.
+        # Implementations without compare support simply keep all loose files.
+        _ir_prc_remaining=$(ir_remaining_action_seconds 2>/dev/null) || _ir_prc_remaining=0
+        if [ "$_ir_prc_remaining" -le 2 ]; then
+            _ir_prc_state=BOUNDED_TIME
+            _ir_prc_detail=CONTENT_COMPARE_TIME_UNAVAILABLE
+            break
+        fi
+        _ir_prc_timeout=$((_ir_prc_remaining - 1))
+        if ir_run_bounded_command "$_ir_prc_timeout" "$_ir_prc_verify_limit" \
+            "$_ir_prc_compare_out" "$_ir_prc_compare_err" \
+            tar -df "$_ir_prc_tmp" -C "$_ir_prc_parent" ./processes; then
+            _ir_prc_compare_rc=0
+        else
+            _ir_prc_compare_rc=$?
+        fi
+        case $_ir_prc_compare_rc in
+            0) : ;;
+            124) _ir_prc_state=BOUNDED_TIME; _ir_prc_detail=TAR_CONTENT_COMPARE_TIMEOUT; break ;;
+            125) _ir_prc_state=BOUNDED_BYTES; _ir_prc_detail=TAR_CONTENT_COMPARE_OUTPUT_LIMIT; break ;;
+            *) _ir_prc_state=SKIPPED; _ir_prc_detail=TAR_CONTENT_COMPARE_FAILED_OR_UNSUPPORTED; break ;;
+        esac
+        if ! mv -- "$_ir_prc_tmp" "$_ir_prc_bundle"; then
+            _ir_prc_state=FAILED
+            _ir_prc_detail=BUNDLE_PUBLISH_FAILED
+            break
+        fi
+        _ir_prc_bundle_ref=$_ir_prc_bundle_rel
+        _ir_prc_bundle_bytes=$_ir_prc_temp_bytes
+        ir_record_output "$_ir_prc_bundle_rel"
+        if ! ir_process_raw_reconcile_artifact_refs; then
+            _ir_prc_state=PARTIAL
+            _ir_prc_detail=ARTIFACT_REF_RECONCILIATION_FAILED
+            break
+        fi
+        _ir_prc_recovery_hex=$(ir_path_hex "$_ir_prc_recovery_root" 2>/dev/null) || _ir_prc_recovery_hex=UNAVAILABLE
+        if ! ir_process_raw_relocate_redundant_loose_files \
+            "$_ir_prc_tree" "$_ir_prc_survivors" "$_ir_prc_recovery_tree"; then
+            _ir_prc_state=PARTIAL
+            _ir_prc_detail=LOOSE_RELOCATION_LEDGER_FAILED
+            break
+        fi
+        _ir_prc_removed=$IR_PROCESS_RAW_REMOVED_COUNT
+        _ir_prc_remove_failures=$IR_PROCESS_RAW_REMOVE_FAILURES
+        if [ -s "$_ir_prc_survivors" ]; then
+            while IFS= read -r _ir_prc_survivor || [ -n "$_ir_prc_survivor" ]
+            do
+                [ -n "$_ir_prc_survivor" ] && ir_record_output "$_ir_prc_survivor"
+            done < "$_ir_prc_survivors"
+            ir_record_output "${_ir_prc_survivors#"$IR_ROOT"/}"
+        else
+            rm -f -- "$_ir_prc_survivors" 2>/dev/null || :
+        fi
+        _ir_prc_retained=$(ir_process_raw_count_loose_files "$_ir_prc_tree" 2>/dev/null) || _ir_prc_retained=UNKNOWN
+        if ! ir_is_uint "$_ir_prc_retained" || \
+           [ $((_ir_prc_removed + _ir_prc_retained)) -ne "$_ir_prc_source" ]; then
+            _ir_prc_state=PARTIAL
+            _ir_prc_detail=LOOSE_FILE_ACCOUNTING_MISMATCH
+        elif [ "$_ir_prc_remove_failures" -eq 0 ]; then
+            _ir_prc_state=COMPLETE
+            _ir_prc_detail=BUNDLE_VALIDATED_EXTERNAL_RECOVERY_RETAINED
+        else
+            _ir_prc_state=PARTIAL
+            _ir_prc_detail=LOOSE_RELOCATION_PARTIAL
+        fi
+        break
+    done
+
+    rm -f -- "$_ir_prc_tmp" "$_ir_prc_verify_out" 2>/dev/null || :
+    if [ -s "$_ir_prc_create_err" ]; then
+        _ir_prc_diag=${_ir_prc_create_err#"$IR_ROOT"/}
+        ir_record_output "$_ir_prc_diag"
+    else
+        rm -f -- "$_ir_prc_create_err" 2>/dev/null || :
+    fi
+    if [ -s "$_ir_prc_verify_err" ]; then
+        _ir_prc_verify_diag=${_ir_prc_verify_err#"$IR_ROOT"/}
+        ir_record_output "$_ir_prc_verify_diag"
+        if [ "$_ir_prc_diag" = NONE ]; then
+            _ir_prc_diag=$_ir_prc_verify_diag
+        else
+            _ir_prc_diag=MULTIPLE_DIAGNOSTICS_IN_ACTION_DIR
+        fi
+    else
+        rm -f -- "$_ir_prc_verify_err" 2>/dev/null || :
+    fi
+    if [ -s "$_ir_prc_compare_out" ]; then
+        _ir_prc_compare_out_diag=${_ir_prc_compare_out#"$IR_ROOT"/}
+        ir_record_output "$_ir_prc_compare_out_diag"
+        [ "$_ir_prc_diag" = NONE ] && _ir_prc_diag=$_ir_prc_compare_out_diag || _ir_prc_diag=MULTIPLE_DIAGNOSTICS_IN_ACTION_DIR
+    else
+        rm -f -- "$_ir_prc_compare_out" 2>/dev/null || :
+    fi
+    if [ -s "$_ir_prc_compare_err" ]; then
+        _ir_prc_compare_err_diag=${_ir_prc_compare_err#"$IR_ROOT"/}
+        ir_record_output "$_ir_prc_compare_err_diag"
+        [ "$_ir_prc_diag" = NONE ] && _ir_prc_diag=$_ir_prc_compare_err_diag || _ir_prc_diag=MULTIPLE_DIAGNOSTICS_IN_ACTION_DIR
+    else
+        rm -f -- "$_ir_prc_compare_err" 2>/dev/null || :
+    fi
+    ir_process_raw_compaction_state_write \
+        "$_ir_prc_state" "$_ir_prc_bundle_ref" "$_ir_prc_source" "$_ir_prc_members" \
+        "$_ir_prc_retained" "$_ir_prc_removed" "$_ir_prc_remove_failures" \
+        "$_ir_prc_bundle_bytes" "$_ir_prc_detail" "$_ir_prc_diag" "$_ir_prc_recovery_hex"
+    ir_record_output 01_raw/volatile/process_raw_compaction.tsv
+    return 0
+}
+
 module_core_proc_snapshot() {
     IR_SNAPSHOT_ID="snap_$(ir_now_epoch)_$(ir_monotonic_ns)"
     IR_PROCESS_COUNT=0
@@ -228,6 +631,8 @@ module_core_proc_snapshot() {
         > "$IR_ROOT/01_raw/volatile/socket_fd_observations.tsv"
     printf 'snapshot_id\tprocess_id\tpid\tlocator_kind\tdev\tinode\tsize\tmtime_epoch\tmode_hex\tdeleted\ttemp_path\tmemfd\tidentity_state\ttarget_raw_ref\ttarget_path_hex\n' \
         > "$IR_ROOT/01_raw/volatile/main_executable_observations.tsv"
+    printf 'snapshot_id\tprocess_id\tpid\tprovider\tstrength\tobservation_state\ttarget_raw_ref\n' \
+        > "$IR_ROOT/01_raw/volatile/main_executable_identity_providers.tsv"
     printf 'snapshot_id\tprocess_id\tpid\tstart_ticks\tidentity_state\tevaluation_state\treason\traw_ref\n' \
         > "$IR_ROOT/01_raw/volatile/main_executable_evaluations.tsv"
     : > "$IR_ROOT/02_host_advisory/candidate_discoveries.tsv"
@@ -280,17 +685,31 @@ module_core_proc_snapshot() {
         _ir_exe_size=UNKNOWN
         _ir_exe_mtime=UNKNOWN
         _ir_exe_mode=UNKNOWN
-        _ir_stat_identity=$(ir_stat_identity "/proc/$_ir_pid/exe" 2>/dev/null) || _ir_stat_identity=''
-        if [ -n "$_ir_stat_identity" ]; then
-            _ir_saved_ifs=$IFS
-            IFS=:
-            set -- $_ir_stat_identity
-            IFS=$_ir_saved_ifs
-            _ir_exe_dev=$(ir_nonempty_or "${1-}" UNKNOWN)
-            _ir_exe_inode=$(ir_nonempty_or "${2-}" UNKNOWN)
-            _ir_exe_size=$(ir_nonempty_or "${3-}" UNKNOWN)
-            _ir_exe_mtime=$(ir_nonempty_or "${4-}" UNKNOWN)
-            _ir_exe_mode=$(ir_nonempty_or "${5-}" UNKNOWN)
+        _ir_exe_provider=NONE
+        _ir_exe_strength=UNKNOWN
+        _ir_exe_observation_state=UNAVAILABLE
+        _ir_exe_identity=$(ir_file_identity "/proc/$_ir_pid/exe" 2>/dev/null) || _ir_exe_identity=''
+        if [ -n "$_ir_exe_identity" ] && ir_identity_decode "$_ir_exe_identity"; then
+            _ir_exe_dev=$(ir_nonempty_or "$IR_IDENTITY_DEV" UNKNOWN)
+            _ir_exe_inode=$(ir_nonempty_or "$IR_IDENTITY_INODE" UNKNOWN)
+            _ir_exe_size=$(ir_nonempty_or "$IR_IDENTITY_SIZE" UNKNOWN)
+            _ir_exe_mtime=$(ir_nonempty_or "$IR_IDENTITY_MTIME" UNKNOWN)
+            _ir_exe_mode=$(ir_nonempty_or "$IR_IDENTITY_MODE" UNKNOWN)
+            _ir_exe_provider=$IR_IDENTITY_PROVIDER
+            _ir_exe_strength=$IR_IDENTITY_STRENGTH
+            case $_ir_exe_strength in
+                STRONG|CONTENT_STRONG) _ir_exe_observation_state=STRONG_IDENTITY ;;
+                WEAK) _ir_exe_observation_state=WEAK_IDENTITY ;;
+                *) _ir_exe_observation_state=LOCATOR_ONLY ;;
+            esac
+        elif [ -n "$_ir_target" ]; then
+            # A kernel-provided /proc/PID/exe target is still an executable
+            # observation when filesystem metadata tools are absent.  It is a
+            # locator-only observation and is explicitly not promoted to a
+            # strong inode identity.
+            _ir_exe_provider=PROC_EXE_READLINK
+            _ir_exe_strength=LOCATOR_ONLY
+            _ir_exe_observation_state=LOCATOR_ONLY
         fi
 
         _ir_map_deleted=0
@@ -319,16 +738,26 @@ module_core_proc_snapshot() {
             "$IR_SNAPSHOT_ID" "$IR_BOOT_ID_SAFE" "$_ir_pid" "$_ir_start_pre" "$_ir_start_post" \
             "$_ir_identity" "$_ir_raw_rel" >> "$IR_ROOT/01_raw/volatile/process_observations.tsv"
 
-        if [ -n "$_ir_target" ] && [ "$_ir_exe_inode" != UNKNOWN ]; then
+        if [ -n "$_ir_target" ] && [ "$_ir_exe_provider" != NONE ]; then
             IR_MAIN_EXE_OBSERVATION_COUNT=$((IR_MAIN_EXE_OBSERVATION_COUNT + 1))
             printf '%s\t%s\t%s\tPROC_EXE\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
                 "$IR_SNAPSHOT_ID" "$_ir_process_id" "$_ir_pid" "$_ir_exe_dev" "$_ir_exe_inode" "$_ir_exe_size" \
                 "$_ir_exe_mtime" "$_ir_exe_mode" "$_ir_deleted" "$_ir_temp" "$_ir_memfd" "$_ir_identity" \
                 "$_ir_raw_rel/link_exe.raw" "$_ir_target_hex" \
                 >> "$IR_ROOT/01_raw/volatile/main_executable_observations.tsv"
-            printf '%s\t%s\t%s\t%s\t%s\tOBSERVED\tPROC_EXE_READABLE\t%s\n' \
+            printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+                "$IR_SNAPSHOT_ID" "$_ir_process_id" "$_ir_pid" "$_ir_exe_provider" \
+                "$_ir_exe_strength" "$_ir_exe_observation_state" "$_ir_raw_rel/link_exe.raw" \
+                >> "$IR_ROOT/01_raw/volatile/main_executable_identity_providers.tsv"
+            case $_ir_exe_observation_state in
+                STRONG_IDENTITY) _ir_exe_eval_reason=PROC_EXE_STRONG_IDENTITY ;;
+                WEAK_IDENTITY) _ir_exe_eval_reason=PROC_EXE_WEAK_IDENTITY ;;
+                *) _ir_exe_eval_reason=PROC_EXE_LOCATOR_ONLY ;;
+            esac
+            printf '%s\t%s\t%s\t%s\t%s\tOBSERVED\t%s\t%s\n' \
                 "$IR_SNAPSHOT_ID" "$_ir_process_id" "$_ir_pid" "$_ir_start_pre" "$_ir_identity" \
-                "$_ir_raw_rel/link_exe.raw" >> "$IR_ROOT/01_raw/volatile/main_executable_evaluations.tsv"
+                "$_ir_exe_eval_reason" "$_ir_raw_rel/link_exe.raw" \
+                >> "$IR_ROOT/01_raw/volatile/main_executable_evaluations.tsv"
         else
             _ir_eval_reason=DENIED_OR_RACED
             if [ -r "$_ir_raw_dir/status.raw" ]; then
@@ -362,10 +791,12 @@ module_core_proc_snapshot() {
     done
 
     ir_select_candidates || IR_CANDIDATE_BOUNDED=1
+    ir_compact_process_raw_tree || :
 
     ir_record_output 01_raw/volatile/process_observations.tsv
     ir_record_output 01_raw/volatile/socket_fd_observations.tsv
     ir_record_output 01_raw/volatile/main_executable_observations.tsv
+    ir_record_output 01_raw/volatile/main_executable_identity_providers.tsv
     ir_record_output 01_raw/volatile/main_executable_evaluations.tsv
     ir_record_output 02_host_advisory/candidate_discoveries.tsv
     ir_record_output 02_host_advisory/candidates.tsv

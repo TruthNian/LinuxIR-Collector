@@ -6,8 +6,9 @@ import io
 import json
 import re
 import sqlite3
+import tarfile
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Iterable
 
 from .archive import ArchiveSafetyError, EvidenceSource, parse_gnu_sha256sums, sha256_path
@@ -31,6 +32,80 @@ def _binding_owner_scope(object_kind: str) -> str:
     if object_kind in HOST_BOUND_OBJECT_OWNERS:
         return "HOST"
     return "UNKNOWN"
+
+
+def _analyze_v15_evidence_quality(
+    result: "ValidationResult",
+    clock_rows: list[dict[str, str]],
+    identity_provider_rows: list[dict[str, str]],
+    sample_rows: list[dict[str, str]],
+) -> None:
+    """Summarize non-blocking evidence-quality limitations introduced in 15.3."""
+    offsets: list[int] = []
+    skew_offsets: list[str] = []
+    for row in clock_rows:
+        offset = row.get("offset_seconds", "")
+        if re.fullmatch(r"[+-]?\d+", offset):
+            offsets.append(int(offset))
+        if row.get("trust_state") == "UNTRUSTED_REFERENCE_SKEW":
+            skew_offsets.append(offset or "UNKNOWN")
+    result.counts["clock_records"] = len(clock_rows)
+    result.counts["clock_offset_observations"] = len(offsets)
+    result.counts["clock_untrusted_reference_skew"] = len(skew_offsets)
+    result.counts["clock_max_abs_offset_seconds"] = max((abs(value) for value in offsets), default=0)
+    if skew_offsets:
+        rendered_offsets = ",".join(skew_offsets[:8])
+        if len(skew_offsets) > 8:
+            rendered_offsets += f",+{len(skew_offsets) - 8}_more"
+        result.add(
+            "WARNING",
+            "CLOCK_UNTRUSTED_REFERENCE_SKEW",
+            f"records={len(skew_offsets)}; offset_seconds={rendered_offsets}",
+        )
+
+    identity_counts = {"strong": 0, "weak": 0, "locator_only": 0, "unknown": 0}
+    for row in identity_provider_rows:
+        strength = row.get("strength", "")
+        observation_state = row.get("observation_state", "")
+        if strength == "WEAK" or observation_state == "WEAK_IDENTITY":
+            identity_counts["weak"] += 1
+        elif strength == "LOCATOR_ONLY" or observation_state == "LOCATOR_ONLY":
+            identity_counts["locator_only"] += 1
+        elif strength in {"STRONG", "CONTENT_STRONG"} or observation_state == "STRONG_IDENTITY":
+            identity_counts["strong"] += 1
+        else:
+            identity_counts["unknown"] += 1
+    result.counts["main_executable_identity_provider_rows"] = len(identity_provider_rows)
+    for quality, count in identity_counts.items():
+        result.counts[f"main_executable_identity_{quality}"] = count
+    if identity_counts["weak"]:
+        result.add(
+            "WARNING",
+            "MAIN_EXE_WEAK_IDENTITY",
+            f"observations={identity_counts['weak']}",
+        )
+    if identity_counts["locator_only"]:
+        result.add(
+            "WARNING",
+            "MAIN_EXE_LOCATOR_ONLY_IDENTITY",
+            f"observations={identity_counts['locator_only']}",
+        )
+
+    weak_samples = [
+        row.get("source_id", "UNKNOWN")
+        for row in sample_rows
+        if row.get("copy_state") == "WEAK_IDENTITY"
+    ]
+    result.counts["weak_identity_samples"] = len(weak_samples)
+    if weak_samples:
+        rendered_sources = ",".join(weak_samples[:8])
+        if len(weak_samples) > 8:
+            rendered_sources += f",+{len(weak_samples) - 8}_more"
+        result.add(
+            "WARNING",
+            "SAMPLE_WEAK_IDENTITY",
+            f"samples={len(weak_samples)}; source_ids={rendered_sources}",
+        )
 
 
 @dataclass
@@ -172,6 +247,318 @@ NETWORK_INDEX_HEADER = (
     "capture_end_monotonic_ns", "status", "bytes", "limit_bytes", "stderr_ref",
     "raw_budget_state",
 )
+CLOCK_HEADER = (
+    "clock_id", "realtime_epoch", "monotonic_ns", "timezone_raw_ref",
+    "reference_epoch", "offset_seconds", "trust_state",
+)
+MAIN_EXE_IDENTITY_PROVIDER_HEADER = (
+    "snapshot_id", "process_id", "pid", "provider", "strength",
+    "observation_state", "target_raw_ref",
+)
+SAMPLE_SOURCE_IDENTITIES_HEADER = (
+    "source_id", "pre_provider", "pre_strength", "post_provider",
+    "post_strength", "identity_state",
+)
+PROCESS_RAW_COMPACTION_HEADER = (
+    "snapshot_id", "optimization_state", "bundle_format", "bundle_ref",
+    "source_loose_file_count", "bundle_member_file_count",
+    "retained_loose_file_count", "relocated_loose_file_count",
+    "relocation_failure_count", "bundle_bytes", "detail", "diagnostic_ref",
+    "recovery_path_hex",
+)
+
+
+def _main_executable_identity_key(row: dict[str, str]) -> tuple[str, str, str, str]:
+    return (
+        row.get("snapshot_id", ""),
+        row.get("process_id", ""),
+        row.get("pid", ""),
+        row.get("target_raw_ref", ""),
+    )
+
+
+def _validate_main_executable_identity_ownership(
+    result: ValidationResult,
+    main_executables: list[dict[str, str]],
+    provider_rows: list[dict[str, str]],
+) -> None:
+    """Require every provider row to belong to one executable observation.
+
+    Multiple provider observations for one executable are valid.  What is not
+    valid is an executable without any provider, or a provider whose complete
+    snapshot/process/pid/target tuple cannot identify exactly one executable.
+    """
+    observations_by_key: dict[tuple[str, str, str, str], list[dict[str, str]]] = {}
+    observation_bases: set[tuple[str, str, str]] = set()
+    for row in main_executables:
+        key = _main_executable_identity_key(row)
+        observations_by_key.setdefault(key, []).append(row)
+        observation_bases.add(key[:3])
+    providers_by_key: dict[tuple[str, str, str, str], list[dict[str, str]]] = {}
+    for row in provider_rows:
+        key = _main_executable_identity_key(row)
+        providers_by_key.setdefault(key, []).append(row)
+
+    for key, observations in observations_by_key.items():
+        providers = providers_by_key.get(key, [])
+        if len(observations) > 1:
+            result.add(
+                "ERROR", "INV_MAIN_EXE_IDENTITY_OBSERVATION_AMBIGUOUS",
+                f"key={key!r}; observations={len(observations)}",
+            )
+        if not providers:
+            result.add(
+                "ERROR", "INV_MAIN_EXE_IDENTITY_PROVIDER_MISSING",
+                f"key={key!r}",
+            )
+
+    matched_provider_rows = 0
+    for key, providers in providers_by_key.items():
+        observations = observations_by_key.get(key, [])
+        if len(observations) == 1:
+            matched_provider_rows += len(providers)
+            continue
+        if len(observations) > 1:
+            code = "INV_MAIN_EXE_IDENTITY_PROVIDER_AMBIGUOUS"
+        elif key[:3] in observation_bases:
+            code = "INV_MAIN_EXE_IDENTITY_PROVIDER_TARGET_MISMATCH"
+        else:
+            code = "INV_MAIN_EXE_IDENTITY_PROVIDER_ORPHAN"
+        result.add("ERROR", code, f"key={key!r}; providers={len(providers)}")
+    result.counts["main_executable_identity_provider_matched_rows"] = matched_provider_rows
+
+
+def _validate_sample_source_identity_contract(
+    result: ValidationResult,
+    samples: list[dict[str, str]],
+    identity_rows: list[dict[str, str]],
+) -> None:
+    samples_by_source: dict[str, list[dict[str, str]]] = {}
+    for row in samples:
+        samples_by_source.setdefault(row.get("source_id", ""), []).append(row)
+    identities_by_source: dict[str, list[dict[str, str]]] = {}
+    valid_strengths = {"STRONG", "CONTENT_STRONG", "WEAK", "LOCATOR_ONLY", "UNKNOWN"}
+    valid_states = {"STABLE", "WEAK_IDENTITY", "CHANGED_DURING_READ", "UNKNOWN_BOUNDED"}
+    for index, row in enumerate(identity_rows, start=2):
+        source_id = row.get("source_id", "")
+        identities_by_source.setdefault(source_id, []).append(row)
+        location = f"03_samples/source_identities.tsv:{index}:{source_id}"
+        if source_id not in samples_by_source:
+            result.add("ERROR", "INV_SAMPLE_SOURCE_IDENTITY_ORPHAN", location)
+        for field_name in ("pre_strength", "post_strength"):
+            if row.get(field_name) not in valid_strengths:
+                result.add(
+                    "ERROR", "INV_SAMPLE_SOURCE_IDENTITY_STRENGTH_INVALID",
+                    f"{location}:{field_name}:{row.get(field_name, '')!r}",
+                )
+        if row.get("identity_state") not in valid_states:
+            result.add(
+                "ERROR", "INV_SAMPLE_SOURCE_IDENTITY_STATE_INVALID",
+                f"{location}:{row.get('identity_state', '')!r}",
+            )
+    for source_id, rows in identities_by_source.items():
+        if len(rows) != 1:
+            result.add(
+                "ERROR", "INV_SAMPLE_SOURCE_IDENTITY_COUNT",
+                f"source_id={source_id}; rows={len(rows)}",
+            )
+    for row in samples:
+        if row.get("completeness") != "FULL" or row.get("copy_state") not in {"STABLE", "WEAK_IDENTITY"}:
+            continue
+        source_id = row.get("source_id", "")
+        identities = identities_by_source.get(source_id, [])
+        if len(identities) != 1:
+            result.add(
+                "ERROR", "INV_FULL_SAMPLE_SOURCE_IDENTITY_COUNT",
+                f"source_id={source_id}; rows={len(identities)}",
+            )
+            continue
+        if identities[0].get("identity_state") != row.get("copy_state"):
+            result.add(
+                "ERROR", "INV_FULL_SAMPLE_SOURCE_IDENTITY_MISMATCH",
+                f"source_id={source_id}; sample={row.get('copy_state')}; "
+                f"identity={identities[0].get('identity_state')}",
+            )
+    result.counts["sample_source_identity_rows"] = len(identity_rows)
+
+
+def _safe_inner_process_member(name: str) -> str | None:
+    if "\x00" in name or len(name.encode("utf-8", "surrogateescape")) > 4096:
+        return None
+    path = PurePosixPath(name)
+    if path.is_absolute() or any(part == ".." for part in path.parts):
+        return None
+    parts = tuple(part for part in path.parts if part not in {"", "."})
+    if not parts or parts[0] != "processes":
+        return None
+    return "/".join(parts)
+
+
+def _source_ref_exists(
+    source: EvidenceSource,
+    result: ValidationResult,
+    reference: str,
+    code: str,
+    location: str,
+) -> bool:
+    try:
+        exists = source.exists(reference)
+    except (ArchiveSafetyError, ValueError) as exc:
+        result.add("ERROR", code, f"{location}:{reference!r}:{exc}", "seal")
+        return False
+    if not exists:
+        result.add("ERROR", code, f"{location}:{reference}", "seal")
+        return False
+    return True
+
+
+def _validate_process_raw_bundle(
+    source: EvidenceSource,
+    result: ValidationResult,
+    row: dict[str, str],
+    location: str,
+) -> None:
+    bundle_ref = row.get("bundle_ref", "")
+    if not _source_ref_exists(
+        source, result, bundle_ref, "INV_PROCESS_RAW_BUNDLE_MISSING", location
+    ):
+        return
+    declared_bytes = row.get("bundle_bytes", "")
+    if not declared_bytes.isdigit():
+        result.add("ERROR", "INV_PROCESS_RAW_BUNDLE_BYTES_INVALID", location)
+    elif source.size(bundle_ref) != int(declared_bytes):
+        result.add("ERROR", "INV_PROCESS_RAW_BUNDLE_SIZE_MISMATCH", location, "seal")
+    declared_members = row.get("bundle_member_file_count", "")
+    if not declared_members.isdigit():
+        result.add("ERROR", "INV_PROCESS_RAW_BUNDLE_MEMBER_COUNT_INVALID", location)
+        return
+    regular_members = 0
+    seen_members: set[str] = set()
+    try:
+        with source.open_binary(bundle_ref) as handle:
+            with tarfile.open(fileobj=handle, mode="r|") as bundle:
+                for member_index, member in enumerate(bundle, start=1):
+                    if member_index > source.limits.max_process_bundle_members:
+                        result.add("ERROR", "INV_PROCESS_RAW_BUNDLE_MEMBER_LIMIT", location, "seal")
+                        break
+                    normalized = _safe_inner_process_member(member.name)
+                    if normalized is None:
+                        result.add(
+                            "ERROR", "INV_PROCESS_RAW_BUNDLE_PATH_INVALID",
+                            f"{location}:{member.name!r}", "seal",
+                        )
+                        continue
+                    if normalized in seen_members:
+                        result.add(
+                            "ERROR", "INV_PROCESS_RAW_BUNDLE_DUPLICATE_MEMBER",
+                            f"{location}:{normalized}", "seal",
+                        )
+                    seen_members.add(normalized)
+                    if member.isdir():
+                        continue
+                    if not member.isfile():
+                        result.add(
+                            "ERROR", "INV_PROCESS_RAW_BUNDLE_MEMBER_TYPE_INVALID",
+                            f"{location}:{member.name!r}", "seal",
+                        )
+                        continue
+                    regular_members += 1
+                    if PurePosixPath(normalized).name in {"status.raw", "cmdline.raw", "link_exe.raw"}:
+                        loose_ref = f"01_raw/volatile/{normalized}"
+                        _source_ref_exists(
+                            source,
+                            result,
+                            loose_ref,
+                            "INV_PROCESS_RAW_REQUIRED_LOOSE_REF_MISSING",
+                            location,
+                        )
+    except (tarfile.TarError, OSError, EOFError) as exc:
+        result.add("ERROR", "INV_PROCESS_RAW_BUNDLE_READ_FAILED", f"{location}:{exc}", "seal")
+        return
+    if regular_members != int(declared_members):
+        result.add(
+            "ERROR", "INV_PROCESS_RAW_BUNDLE_MEMBER_COUNT_MISMATCH",
+            f"{location}:actual={regular_members}:declared={declared_members}", "seal",
+        )
+
+
+def _validate_process_raw_compaction_contract(
+    source: EvidenceSource,
+    result: ValidationResult,
+    rows: list[dict[str, str]],
+) -> None:
+    result.counts["process_raw_compaction_rows"] = len(rows)
+    if len(rows) != 1:
+        result.add("ERROR", "INV_PROCESS_RAW_COMPACTION_ROW_COUNT", str(len(rows)))
+    valid_states = {"COMPLETE", "PARTIAL", "FAILED", "SKIPPED", "BOUNDED_TIME", "BOUNDED_BYTES"}
+    numeric_fields = (
+        "source_loose_file_count", "bundle_member_file_count", "retained_loose_file_count",
+        "relocated_loose_file_count", "relocation_failure_count", "bundle_bytes",
+    )
+    for index, row in enumerate(rows, start=2):
+        location = f"01_raw/volatile/process_raw_compaction.tsv:{index}"
+        state = row.get("optimization_state", "")
+        if state not in valid_states:
+            result.add("ERROR", "INV_PROCESS_RAW_COMPACTION_STATE_INVALID", f"{location}:{state!r}")
+        if row.get("bundle_format") != "TAR_UNCOMPRESSED":
+            result.add(
+                "ERROR", "INV_PROCESS_RAW_COMPACTION_FORMAT_INVALID",
+                f"{location}:{row.get('bundle_format', '')!r}",
+            )
+        for field_name in numeric_fields:
+            value = row.get(field_name, "")
+            if value != "UNKNOWN" and not value.isdigit():
+                result.add(
+                    "ERROR", "INV_PROCESS_RAW_COMPACTION_NUMERIC_INVALID",
+                    f"{location}:{field_name}:{value!r}",
+                )
+        bundle_ref = row.get("bundle_ref", "")
+        if state == "COMPLETE" and bundle_ref == "NONE":
+            result.add("ERROR", "INV_PROCESS_RAW_COMPLETE_WITHOUT_BUNDLE", location)
+        if bundle_ref != "NONE" and state in {"COMPLETE", "PARTIAL"}:
+            _validate_process_raw_bundle(source, result, row, location)
+        elif bundle_ref != "NONE":
+            result.add(
+                "ERROR", "INV_PROCESS_RAW_UNEXPECTED_BUNDLE_STATE",
+                f"{location}:{state}:{bundle_ref}",
+            )
+        diagnostic_ref = row.get("diagnostic_ref", "")
+        if diagnostic_ref not in {"NONE", "MULTIPLE_DIAGNOSTICS_IN_ACTION_DIR"}:
+            _source_ref_exists(
+                source,
+                result,
+                diagnostic_ref,
+                "INV_PROCESS_RAW_DIAGNOSTIC_REF_MISSING",
+                location,
+            )
+        recovery_hex = row.get("recovery_path_hex", "")
+        if recovery_hex not in {"NONE", "UNAVAILABLE"} and (
+            len(recovery_hex) % 2 != 0
+            or any(character not in "0123456789abcdef" for character in recovery_hex)
+        ):
+            result.add(
+                "ERROR", "INV_PROCESS_RAW_RECOVERY_PATH_HEX_INVALID",
+                f"{location}:{recovery_hex!r}",
+            )
+        if state != "COMPLETE":
+            continue
+        required_numeric = {field_name: row.get(field_name, "") for field_name in numeric_fields}
+        if not all(value.isdigit() for value in required_numeric.values()):
+            result.add("ERROR", "INV_PROCESS_RAW_COMPLETE_NUMERIC_INCOMPLETE", location)
+            continue
+        source_count = int(required_numeric["source_loose_file_count"])
+        member_count = int(required_numeric["bundle_member_file_count"])
+        retained_count = int(required_numeric["retained_loose_file_count"])
+        relocated_count = int(required_numeric["relocated_loose_file_count"])
+        failure_count = int(required_numeric["relocation_failure_count"])
+        if source_count != member_count:
+            result.add("ERROR", "INV_PROCESS_RAW_COMPLETE_SOURCE_MEMBER_MISMATCH", location)
+        if source_count != retained_count + relocated_count:
+            result.add("ERROR", "INV_PROCESS_RAW_COMPLETE_ACCOUNTING_MISMATCH", location)
+        if failure_count != 0:
+            result.add("ERROR", "INV_PROCESS_RAW_COMPLETE_WITH_RELOCATION_FAILURE", location)
+        if recovery_hex in {"NONE", "UNAVAILABLE"}:
+            result.add("ERROR", "INV_PROCESS_RAW_COMPLETE_WITHOUT_RECOVERY_LOCATOR", location)
 
 
 def _validate_priority_transaction_contract(
@@ -471,9 +858,60 @@ def validate_v15(source: EvidenceSource, result: ValidationResult) -> None:
     if major != 15:
         result.add("ERROR", "SCHEMA_MAJOR_UNSUPPORTED", result.schema_version, "schema")
 
+    declared_tables = schema.get("tables", {})
+    if not isinstance(declared_tables, dict):
+        declared_tables = {}
+    clock_path = "00_case/clock.tsv"
+    identity_provider_path = "01_raw/volatile/main_executable_identity_providers.tsv"
+    sample_identity_path = "03_samples/source_identities.tsv"
+    process_raw_compaction_path = "01_raw/volatile/process_raw_compaction.tsv"
+    clock_header_valid = False
+    if "clock" in declared_tables or source.exists(clock_path):
+        clock_header_valid = _exact_tsv_header(
+            result, source, clock_path, CLOCK_HEADER, "CLOCK_TABLE"
+        )
+    identity_provider_header_valid = False
+    if "main_executable_identity_providers" in declared_tables or source.exists(identity_provider_path):
+        identity_provider_header_valid = _exact_tsv_header(
+            result,
+            source,
+            identity_provider_path,
+            MAIN_EXE_IDENTITY_PROVIDER_HEADER,
+            "MAIN_EXE_IDENTITY_PROVIDER_TABLE",
+        )
+    sample_identity_header_valid = False
+    if "sample_source_identities" in declared_tables or source.exists(sample_identity_path):
+        sample_identity_header_valid = _exact_tsv_header(
+            result,
+            source,
+            sample_identity_path,
+            SAMPLE_SOURCE_IDENTITIES_HEADER,
+            "SAMPLE_SOURCE_IDENTITIES_TABLE",
+        )
+    process_raw_compaction_header_valid = False
+    if "process_raw_compaction" in declared_tables or source.exists(process_raw_compaction_path):
+        process_raw_compaction_header_valid = _exact_tsv_header(
+            result,
+            source,
+            process_raw_compaction_path,
+            PROCESS_RAW_COMPACTION_HEADER,
+            "PROCESS_RAW_COMPACTION_TABLE",
+        )
+
     processes = _dict_rows(source, "01_raw/volatile/process_observations.tsv")
     main_exes = _dict_rows(source, "01_raw/volatile/main_executable_observations.tsv")
     main_evaluations = _dict_rows(source, "01_raw/volatile/main_executable_evaluations.tsv")
+    identity_provider_rows = (
+        _dict_rows(source, identity_provider_path) if identity_provider_header_valid else []
+    )
+    clock_rows = _dict_rows(source, clock_path) if clock_header_valid else []
+    sample_identity_rows = (
+        _dict_rows(source, sample_identity_path) if sample_identity_header_valid else []
+    )
+    process_raw_compaction_rows = (
+        _dict_rows(source, process_raw_compaction_path)
+        if process_raw_compaction_header_valid else []
+    )
     candidates = _dict_rows(source, "02_host_advisory/candidates.tsv")
     samples = _dict_rows(source, "03_samples/sample_sources.tsv")
     bindings = _dict_rows(source, "03_samples/content_bindings.tsv")
@@ -487,6 +925,34 @@ def validate_v15(source: EvidenceSource, result: ValidationResult) -> None:
         main_evaluations,
         {"snapshot_id", "process_id", "pid", "start_ticks", "identity_state", "evaluation_state", "reason", "raw_ref"},
     )
+    if identity_provider_header_valid:
+        _validate_control_rows(
+            result,
+            identity_provider_path,
+            identity_provider_rows,
+            {"snapshot_id", "process_id", "pid", "provider", "strength", "observation_state", "target_raw_ref"},
+        )
+    if clock_header_valid:
+        _validate_control_rows(
+            result,
+            clock_path,
+            clock_rows,
+            {"clock_id", "realtime_epoch", "monotonic_ns", "timezone_raw_ref", "reference_epoch", "offset_seconds", "trust_state"},
+        )
+    if sample_identity_header_valid:
+        _validate_control_rows(
+            result,
+            sample_identity_path,
+            sample_identity_rows,
+            {"source_id", "pre_provider", "pre_strength", "post_provider", "post_strength", "identity_state"},
+        )
+    if process_raw_compaction_header_valid:
+        _validate_control_rows(
+            result,
+            process_raw_compaction_path,
+            process_raw_compaction_rows,
+            set(PROCESS_RAW_COMPACTION_HEADER),
+        )
     _validate_control_rows(
         result,
         "01_raw/volatile/process_observations.tsv",
@@ -554,6 +1020,13 @@ def validate_v15(source: EvidenceSource, result: ValidationResult) -> None:
         reconciled_preservation_results=len(reconciled_results),
         actions=len(actions),
     )
+    _analyze_v15_evidence_quality(result, clock_rows, identity_provider_rows, samples)
+    if identity_provider_header_valid:
+        _validate_main_executable_identity_ownership(result, main_exes, identity_provider_rows)
+    if sample_identity_header_valid:
+        _validate_sample_source_identity_contract(result, samples, sample_identity_rows)
+    if process_raw_compaction_header_valid:
+        _validate_process_raw_compaction_contract(source, result, process_raw_compaction_rows)
 
     stable = [row for row in processes if row.get("identity_state") == "STABLE"]
 
@@ -592,7 +1065,7 @@ def validate_v15(source: EvidenceSource, result: ValidationResult) -> None:
 
     valid_hashes: set[str] = set()
     full_samples = 0
-    stable_sample_bindings: dict[str, tuple[str, str, str]] = {}
+    required_sample_bindings: list[tuple[str, str, tuple[str, str, str, str, str]]] = []
     for row in samples:
         digest = row.get("sha256", "").lower()
         if row.get("completeness") != "FULL":
@@ -617,24 +1090,33 @@ def validate_v15(source: EvidenceSource, result: ValidationResult) -> None:
             result.add("ERROR", "INV_SAMPLE_CONTENT_SIZE_MISMATCH", row.get("source_id", ""), "seal")
             continue
         valid_hashes.add(digest)
-        if row.get("copy_state") == "STABLE":
+        if row.get("copy_state") in {"STABLE", "WEAK_IDENTITY"}:
             binding_id = row.get("binding_id", "")
             if not binding_id:
-                result.add("ERROR", "INV_STABLE_FULL_SAMPLE_WITHOUT_BINDING_ID", row.get("source_id", ""))
+                result.add("ERROR", "INV_FULL_SAMPLE_WITHOUT_BINDING_ID", row.get("source_id", ""))
             else:
-                stable_sample_bindings[binding_id] = (row.get("process_id", ""), row.get("source_kind", ""), digest)
+                required_sample_bindings.append(
+                    (
+                        row.get("source_id", ""),
+                        binding_id,
+                        (
+                            row.get("process_id", ""), row.get("source_kind", ""), digest,
+                            "FULL", row.get("copy_state", ""),
+                        ),
+                    )
+                )
         elif row.get("copy_state") in {"CHANGED_DURING_READ", "INTERFERED"}:
             result.add("ERROR", "INV_SAMPLE_SOURCE_BINDING_UNSTABLE", row.get("source_id", ""))
     result.counts["valid_full_samples"] = len(valid_hashes)
 
     binding_ids: set[str] = set()
-    binding_rows: dict[str, dict[str, str]] = {}
+    binding_rows: dict[str, list[dict[str, str]]] = {}
     for row in bindings:
         binding_id = row.get("binding_id", "")
         if binding_id in binding_ids:
             result.add("ERROR", "INV_DUPLICATE_BINDING_ID", binding_id)
         binding_ids.add(binding_id)
-        binding_rows[binding_id] = row
+        binding_rows.setdefault(binding_id, []).append(row)
         digest = row.get("sha256", "").lower()
         if row.get("completeness") == "FULL" and digest not in valid_hashes:
             result.add("ERROR", "INV_BINDING_WITHOUT_CONTENT", binding_id)
@@ -656,14 +1138,25 @@ def validate_v15(source: EvidenceSource, result: ValidationResult) -> None:
                 "WARNING", "INV_BINDING_OWNER_SCOPE_UNKNOWN",
                 f"{binding_id}:{object_kind}",
             )
-    for binding_id, expected in stable_sample_bindings.items():
-        row = binding_rows.get(binding_id)
-        if row is None:
-            result.add("ERROR", "INV_STABLE_FULL_SAMPLE_BINDING_MISSING", binding_id)
+    for source_id, binding_id, expected in required_sample_bindings:
+        rows = binding_rows.get(binding_id, [])
+        if len(rows) != 1:
+            result.add(
+                "ERROR", "INV_FULL_SAMPLE_BINDING_COUNT",
+                f"source_id={source_id}; binding_id={binding_id}; rows={len(rows)}",
+            )
             continue
-        observed = (row.get("process_id", ""), row.get("object_kind", ""), row.get("sha256", "").lower())
+        row = rows[0]
+        observed = (
+            row.get("process_id", ""), row.get("object_kind", ""),
+            row.get("sha256", "").lower(), row.get("completeness", ""),
+            row.get("identity_state", ""),
+        )
         if observed != expected:
-            result.add("ERROR", "INV_STABLE_FULL_SAMPLE_BINDING_MISMATCH", binding_id)
+            result.add(
+                "ERROR", "INV_FULL_SAMPLE_BINDING_MISMATCH",
+                f"source_id={source_id}; binding_id={binding_id}",
+            )
 
     requirement_rows: dict[str, list[dict[str, str]]] = {}
     for row in requirements:

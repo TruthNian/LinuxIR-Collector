@@ -139,12 +139,8 @@ ir_capture_priority_network_tables() {
     _ir_cpnt_raw_remaining=$_ir_cpnt_action_max
     if ir_is_uint "${RAW_BUDGET_BYTES:-}" && [ "${RAW_BUDGET_BYTES:-0}" -gt 0 ]; then
         _ir_cpnt_raw_budget_state=UNAVAILABLE
-        _ir_cpnt_pkg=$(ir_package_bytes 2>/dev/null) || _ir_cpnt_pkg=''
-        if ir_is_uint "$_ir_cpnt_pkg"; then
-            _ir_cpnt_ceiling=$((${RAW_BUDGET_BYTES} - ${FINALIZE_RESERVE_BYTES:-0}))
-            [ "$_ir_cpnt_ceiling" -gt 0 ] || _ir_cpnt_ceiling=$RAW_BUDGET_BYTES
-            _ir_cpnt_raw_remaining=$((_ir_cpnt_ceiling - _ir_cpnt_pkg))
-            [ "$_ir_cpnt_raw_remaining" -gt 0 ] || _ir_cpnt_raw_remaining=0
+        if ir_remaining_evidence_budget >/dev/null 2>&1; then
+            _ir_cpnt_raw_remaining=${IR_EVIDENCE_REMAINING_BYTES:-0}
             _ir_cpnt_raw_budget_state=ENFORCED
         else
             _ir_cpnt_raw_budget_unavailable=1
@@ -364,6 +360,8 @@ module_priority_process_transactions() {
         > "$IR_ROOT/03_samples/sample_lifecycle.tsv"
     printf 'binding_id\tprocess_id\tobject_kind\tsha256\tcompleteness\tidentity_state\n' \
         > "$IR_ROOT/03_samples/content_bindings.tsv"
+    printf 'source_id\tpre_provider\tpre_strength\tpost_provider\tpost_strength\tidentity_state\n' \
+        > "$IR_ROOT/03_samples/source_identities.tsv"
 
     _ir_tx_count=0
     _ir_tx_changed=0
@@ -415,6 +413,7 @@ module_priority_process_transactions() {
     ir_record_output 03_samples/sample_sources.tsv
     ir_record_output 03_samples/sample_lifecycle.tsv
     ir_record_output 03_samples/content_bindings.tsv
+    ir_record_output 03_samples/source_identities.tsv
 
     if [ -n "$IR_ACTION_STATUS" ]; then
         :

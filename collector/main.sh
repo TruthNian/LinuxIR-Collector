@@ -14,6 +14,7 @@ Time and scope:
   --lookback-days N             Default: 30
   --deep-lookback-days N        Default: 180
   --alert-time TEXT             Operator context only; saved as raw bytes
+  --reference-epoch N           Trusted controller UNIX time at launch
   --global-timeout N            Seconds
   --action-timeout N            Seconds per bounded action
   --per-root-timeout N          Seconds per filesystem/home root
@@ -30,8 +31,8 @@ IOC context (optional; structural discovery still runs without IOC):
 Trust/degraded operation:
   --toolbox PATH --toolbox-sha256 HASH    Verify/record only; never auto-executed
   --probe PATH --probe-sha256 HASH        Verify/record only; never auto-executed
-  --no-host-advisory            Compatibility option; disables optional process promotion only
-  --no-archive                  Leave a sealed directory plus internal manifest
+  --no-host-advisory            Deprecated compatibility flag; acquisition remains unchanged
+  --no-archive                  Leave an unarchived directory with an internal manifest
   -h, --help
 EOF
 }
@@ -44,6 +45,7 @@ ir_defaults() {
     DEEP_LOOKBACK_DAYS=180
     SENSITIVE=forensic
     ALERT_TIME=''
+    REFERENCE_EPOCH=''
     IOC_FILE=''
     IOC_VALUES_FILE=''
     NO_HOST_ADVISORY=0
@@ -64,31 +66,36 @@ ir_pin_collector_self_image() {
     _ir_pci_dest="$IR_ROOT/99_diagnostics/collector_self_pinned.sh"
     _ir_pci_tmp="${_ir_pci_dest}.tmp.$$"
     _ir_pci_pre=$(ir_stat_identity "$_ir_pci_source" 2>/dev/null) || _ir_pci_pre=''
-    if [ -z "$_ir_pci_pre" ] || [ ! -r "$_ir_pci_source" ] || ! command -v dd >/dev/null 2>&1; then
+    if [ -z "$_ir_pci_pre" ] || [ ! -r "$_ir_pci_source" ] || \
+       ! ir_identity_decode "$_ir_pci_pre"; then
         IR_CAN_REEXEC_ACTION_WORKER=0
-        printf 'state\tDEGRADED\nreason\tSELF_SOURCE_UNREADABLE_OR_DD_UNAVAILABLE\n' \
+        printf 'state\tDEGRADED\nreason\tSELF_SOURCE_OR_IDENTITY_UNAVAILABLE\n' \
             > "$IR_ROOT/99_diagnostics/self_image.tsv"
         return 0
     fi
-    _ir_pci_saved_ifs=$IFS
-    IFS=:
-    set -- $_ir_pci_pre
-    IFS=$_ir_pci_saved_ifs
-    _ir_pci_declared_bytes=${3:-0}
-    ir_is_uint "$_ir_pci_declared_bytes" || _ir_pci_declared_bytes=0
-    _ir_pci_copy_limit=$((_ir_pci_declared_bytes + 4096))
-    if ! ir_run_bounded_command 10 "$_ir_pci_copy_limit" "$_ir_pci_tmp" \
-        "$IR_ROOT/99_diagnostics/self_image.stderr.raw" dd if="$_ir_pci_source" bs=1048576; then
+    _ir_pci_declared_bytes=$IR_IDENTITY_SIZE
+    _ir_pci_source_hash=$IR_IDENTITY_FINGERPRINT
+    if ir_is_uint "$_ir_pci_declared_bytes"; then
+        _ir_pci_copy_limit=$((_ir_pci_declared_bytes + 1))
+    else
+        _ir_pci_copy_limit=67108864
+    fi
+    _ir_pci_stderr="$IR_ROOT/99_diagnostics/self_image.stderr.raw"
+    if ! ir_copy_file_bounded "$_ir_pci_source" "$_ir_pci_tmp" 10 \
+        "$_ir_pci_copy_limit" "$_ir_pci_stderr"; then
         rm -f -- "$_ir_pci_tmp" 2>/dev/null || :
         IR_CAN_REEXEC_ACTION_WORKER=0
         printf 'state\tDEGRADED\nreason\tSELF_IMAGE_COPY_FAILED\n' \
             > "$IR_ROOT/99_diagnostics/self_image.tsv"
         return 0
     fi
+    rm -f -- "$_ir_pci_stderr" 2>/dev/null || :
     _ir_pci_post=$(ir_stat_identity "$_ir_pci_source" 2>/dev/null) || _ir_pci_post=''
     _ir_pci_src_bytes=$(ir_file_bytes "$_ir_pci_source" 2>/dev/null) || _ir_pci_src_bytes=0
     _ir_pci_dst_bytes=$(ir_file_bytes "$_ir_pci_tmp" 2>/dev/null) || _ir_pci_dst_bytes=0
+    _ir_pci_dst_hash=$(ir_hash_file "$_ir_pci_tmp" 2>/dev/null) || _ir_pci_dst_hash=''
     if [ "$_ir_pci_pre" != "$_ir_pci_post" ] || [ "$_ir_pci_src_bytes" != "$_ir_pci_dst_bytes" ] || \
+       ! ir_is_sha256 "$_ir_pci_source_hash" || [ "$_ir_pci_source_hash" != "$_ir_pci_dst_hash" ] || \
        ! mv -- "$_ir_pci_tmp" "$_ir_pci_dest"; then
         rm -f -- "$_ir_pci_tmp" "$_ir_pci_dest" 2>/dev/null || :
         IR_CAN_REEXEC_ACTION_WORKER=0
@@ -121,6 +128,10 @@ ir_reset_top_level_internal_state() {
     IR_ITEM_DEADLINE_MONO_SEC=0
     IR_MONOTONIC_DEGRADED=0
     IR_SELF_PATH=$0
+    if [ -z "${IR_COLLECTOR_SOURCE_PATH:-}" ]; then
+        IR_COLLECTOR_SOURCE_PATH=$(ir_existing_absolute_path "$0" 2>/dev/null) || \
+            IR_COLLECTOR_SOURCE_PATH=$0
+    fi
     IR_ACTIVE_ACTION_PID=0
     IR_ACTIVE_ACTION_START_TICKS=0
     IR_ACTIVE_ACTION_SESSION_ID=0
@@ -151,6 +162,7 @@ ir_parse_args() {
             --deep-lookback-days) [ "$#" -ge 2 ] || ir_die '--deep-lookback-days 缺少值'; DEEP_LOOKBACK_DAYS=$2; shift 2 ;;
             --sensitive) [ "$#" -ge 2 ] || ir_die '--sensitive 缺少值'; SENSITIVE=$2; shift 2 ;;
             --alert-time) [ "$#" -ge 2 ] || ir_die '--alert-time 缺少值'; ALERT_TIME=$2; shift 2 ;;
+            --reference-epoch) [ "$#" -ge 2 ] || ir_die '--reference-epoch 缺少值'; REFERENCE_EPOCH=$2; shift 2 ;;
             --ioc)
                 [ "$#" -ge 2 ] || ir_die '--ioc 缺少值'
                 [ -n "$2" ] || ir_die '--ioc 不允许空值'
@@ -193,6 +205,7 @@ ir_validate_args() {
     do
         ir_is_uint "$_ir_num" || ir_die 'lookback 必须为非负整数'
     done
+    [ -z "$REFERENCE_EPOCH" ] || ir_is_uint "$REFERENCE_EPOCH" || ir_die '--reference-epoch 必须是非负 UNIX 秒数'
     [ "$DEEP_LOOKBACK_DAYS" -ge "$LOOKBACK_DAYS" ] || ir_die '--deep-lookback-days 必须大于或等于 --lookback-days'
     for _ir_num in "$OVERRIDE_GLOBAL_TIMEOUT_SEC" "$OVERRIDE_ACTION_TIMEOUT_SEC" "$OVERRIDE_ROOT_TIMEOUT_SEC" "$OVERRIDE_RAW_BUDGET_BYTES" "$OVERRIDE_SAMPLE_BUDGET_BYTES"
     do
@@ -214,6 +227,9 @@ ir_validate_args() {
         [ -n "$PROBE" ] && [ -n "$PROBE_SHA256" ] || ir_die 'probe 路径与 SHA-256 必须同时提供'
         [ -r "$PROBE" ] && [ -f "$PROBE" ] || ir_die 'probe 必须是可读普通文件'
     fi
+    if [ "$NO_HOST_ADVISORY" -eq 1 ]; then
+        ir_warn '--no-host-advisory 已弃用；为避免证据遗漏，候选晋级和采集不会被关闭'
+    fi
     [ -d "$IR_OUTPUT_PARENT" ] || ir_die "输出父目录不存在: $IR_OUTPUT_PARENT"
     [ -w "$IR_OUTPUT_PARENT" ] || ir_die "输出父目录不可写: $IR_OUTPUT_PARENT"
     if [ -n "$IOC_FILE" ]; then
@@ -231,10 +247,17 @@ ir_initialize_package() {
     else
         IR_GLOBAL_DEADLINE_MONO_SEC=0
     fi
-    _ir_stamp=$(date '+%Y%m%d_%H%M%S' 2>/dev/null || printf '%s' "$IR_GLOBAL_START_EPOCH")
+    if ir_is_uint "${REFERENCE_EPOCH:-}"; then
+        _ir_stamp=$(date -u -d "@$REFERENCE_EPOCH" '+%Y%m%d_%H%M%S' 2>/dev/null) || \
+            _ir_stamp="ref${REFERENCE_EPOCH}"
+    else
+        _ir_stamp=$(date '+%Y%m%d_%H%M%S' 2>/dev/null || printf '%s' "$IR_GLOBAL_START_EPOCH")
+    fi
     COLLECTION_ID="ir_linux_${ASSET_LABEL}_${_ir_stamp}"
     IR_ROOT="$IR_OUTPUT_PARENT/$COLLECTION_ID"
+    IR_PROCESS_RAW_RECOVERY_ROOT="$IR_OUTPUT_PARENT/.linux-ir-recovery-$COLLECTION_ID"
     [ ! -e "$IR_ROOT" ] || ir_die "拒绝覆盖现有路径: $IR_ROOT"
+    [ ! -e "$IR_PROCESS_RAW_RECOVERY_ROOT" ] || ir_die "拒绝覆盖现有回退路径: $IR_PROCESS_RAW_RECOVERY_ROOT"
     mkdir -p -- \
         "$IR_ROOT/00_case" \
         "$IR_ROOT/01_raw/actions" \
@@ -279,8 +302,17 @@ ir_initialize_package() {
         [ -n "$_ir_line" ] && printf '%s\n' "$_ir_line" >> "$IR_ROOT/04_operator_context/iocs.txt"
     done < "$IOC_VALUES_FILE"
     if [ -n "$IOC_FILE" ]; then
-        ir_copy_raw "$IOC_FILE" "$IR_ROOT/04_operator_context/iocs_supplied.raw" || ir_die '复制 IOC 文件失败'
+        ir_copy_raw "$IOC_FILE" "$IR_ROOT/04_operator_context/iocs_supplied.raw" 4194304 || \
+            ir_die '复制 IOC 文件失败'
         while IFS= read -r _ir_line || [ -n "$_ir_line" ]; do
+            # IOC lists are commonly prepared on Windows. Preserve the
+            # supplied file byte-for-byte above, but normalize one terminal
+            # CR so CRLF lines match Linux evidence.
+            case $_ir_line in
+                *"$IR_CARRIAGE_RETURN")
+                    _ir_line=${_ir_line%"$IR_CARRIAGE_RETURN"}
+                    ;;
+            esac
             [ -n "$_ir_line" ] && printf '%s\n' "$_ir_line" >> "$IR_ROOT/04_operator_context/iocs.txt"
         done < "$IOC_FILE"
     fi
@@ -290,6 +322,7 @@ ir_initialize_package() {
         [ -n "$_ir_line" ] && IR_IOC_COUNT=$((IR_IOC_COUNT + 1))
     done < "$IR_ROOT/04_operator_context/iocs.txt"
     printf '%s' "$ALERT_TIME" > "$IR_ROOT/04_operator_context/alert_time.raw"
+    printf '%s' "$REFERENCE_EPOCH" > "$IR_ROOT/04_operator_context/reference_epoch.raw"
     printf 'action_id\tpackage_bytes\trealtime_epoch\n' > "$IR_ROOT/00_case/budget_checkpoints.tsv"
     printf 'requirement_id\tobject_class\towner_id\treason\tpriority\trequested_level\tlocator_ref\n' \
         > "$IR_ROOT/00_case/preservation_requirements.tsv"
@@ -299,8 +332,8 @@ ir_initialize_package() {
         > "$IR_ROOT/00_case/evidence_gaps.tsv"
 
     printf 'key\tvalue\n' > "$IR_ROOT/00_case/invocation.tsv"
-    printf 'asset_label\t%s\ncase_id\t%s\nprofile\t%s\nlookback_days\t%s\ndeep_lookback_days\t%s\nsensitive\t%s\nioc_count\t%s\nalert_time_ref\t04_operator_context/alert_time.raw\n' \
-        "$ASSET_LABEL" "$CASE_ID" "$PROFILE" "$LOOKBACK_DAYS" "$DEEP_LOOKBACK_DAYS" "$SENSITIVE" "$IR_IOC_COUNT" \
+    printf 'asset_label\t%s\ncase_id\t%s\nprofile\t%s\nlookback_days\t%s\ndeep_lookback_days\t%s\nsensitive\t%s\nioc_count\t%s\nlegacy_no_host_advisory_requested\t%s\nalert_time_ref\t04_operator_context/alert_time.raw\nreference_epoch_ref\t04_operator_context/reference_epoch.raw\n' \
+        "$ASSET_LABEL" "$CASE_ID" "$PROFILE" "$LOOKBACK_DAYS" "$DEEP_LOOKBACK_DAYS" "$SENSITIVE" "$IR_IOC_COUNT" "$NO_HOST_ADVISORY" \
         >> "$IR_ROOT/00_case/invocation.tsv"
     printf 'key\tvalue\npolicy_id\t%s\nglobal_timeout_sec\t%s\naction_timeout_sec\t%s\nmax_process_count\t%s\nmax_priority_process_count\t%s\nmax_single_sample_bytes\t%s\nsample_budget_bytes\t%s\nsample_item_timeout_sec\t%s\nfile_item_timeout_sec\t%s\nraw_budget_bytes\t%s\nexec_mapping_sampling\t%s\nfilesystem_root_timeout_sec\t%s\nmax_file_candidates_per_root\t%s\nmax_file_preserves_per_root\t%s\n' \
         "$POLICY_ID" "$GLOBAL_TIMEOUT_SEC" "$ACTION_TIMEOUT_SEC" "$MAX_PROCESS_COUNT" \
@@ -312,6 +345,15 @@ ir_initialize_package() {
     printf 'priority_net_table_timeout_sec\t%s\nmax_priority_net_table_bytes\t%s\nmax_priority_net_transaction_bytes\t%s\nmax_priority_net_action_bytes\t%s\n' \
         "$PRIORITY_NET_TABLE_TIMEOUT_SEC" "$MAX_PRIORITY_NET_TABLE_BYTES" \
         "$MAX_PRIORITY_NET_TRANSACTION_BYTES" "$MAX_PRIORITY_NET_ACTION_BYTES" \
+        >> "$IR_ROOT/00_case/effective_policy.tsv"
+    printf 'network_command_timeout_sec\t%s\nmax_network_command_bytes\t%s\n' \
+        "$NETWORK_COMMAND_TIMEOUT_SEC" "$MAX_NETWORK_COMMAND_BYTES" \
+        >> "$IR_ROOT/00_case/effective_policy.tsv"
+    printf 'bounded_stderr_max_bytes\t%s\n' "$BOUNDED_STDERR_MAX_BYTES" \
+        >> "$IR_ROOT/00_case/effective_policy.tsv"
+    printf 'evidence_budget_guard_units\t%s\n' "$EVIDENCE_BUDGET_GUARD_UNITS" \
+        >> "$IR_ROOT/00_case/effective_policy.tsv"
+    printf 'evidence_budget_enforced\t%s\n' "${IR_EVIDENCE_BUDGET_ENFORCED:-0}" \
         >> "$IR_ROOT/00_case/effective_policy.tsv"
     printf 'component_id\tstate\tpath_hex\texpected_sha256\tobserved_sha256\tusage\n' > "$IR_ROOT/00_case/supplied_components.tsv"
     ir_write_embedded_schema || ir_die '写入 schema 失败'
@@ -326,6 +368,11 @@ ir_main() {
     ir_parse_args "$@"
     ir_validate_args
     ir_load_policy
+    # Evidence-producing actions share one package/space budget.  Finalization
+    # is deliberately outside this gate because it needs the reserved free
+    # space to create the manifest and archive.
+    IR_EVIDENCE_BUDGET_ENFORCED=1
+    export IR_EVIDENCE_BUDGET_ENFORCED
     ir_initialize_package
     ir_pin_collector_self_image
     trap 'ir_abort_handler HUP' HUP
@@ -368,6 +415,14 @@ ir_main() {
     ir_run_action priority_sample_validation PRESEAL_VALIDATION sample-blocking module_priority_sample_validation
     ir_run_action preseal_validation PRESEAL_VALIDATION blocking module_preseal_validation
 
+    # Finalization is a separate, explicitly bounded phase.  The previous
+    # action deadline must never leak into manifest/archive commands, and the
+    # phase must never become unbounded merely because action execution ended.
+    IR_EVIDENCE_BUDGET_ENFORCED=0
+    export IR_EVIDENCE_BUDGET_ENFORCED
+    _ir_finalize_now=$(ir_monotonic_sec 2>/dev/null) || ir_die '无法建立封存阶段单调时钟边界'
+    IR_ACTION_DEADLINE_MONO_SEC=$((_ir_finalize_now + FINALIZE_TIMEOUT_SEC))
+    IR_ITEM_DEADLINE_MONO_SEC=0
     ir_write_readme || ir_die '写入 README 失败'
     ir_write_integrity_state || ir_die '写入包内状态失败'
     if ! ir_generate_manifest; then
@@ -389,11 +444,17 @@ ir_main() {
         ir_log "SHA-256: $IR_ARCHIVE_HASH_PATH"
         ir_log "Pre-seal disposition: $DISPOSITION"
         ir_log "Collector exit code: $IR_FINAL_EXIT_CODE"
+        if [ -d "$IR_PROCESS_RAW_RECOVERY_ROOT" ]; then
+            ir_warn "进程松散原始证据回退副本仍保留在: $IR_PROCESS_RAW_RECOVERY_ROOT"
+            ir_warn "仅在可信工作站 verify 归档通过后人工清理该目录"
+        fi
         _ir_main_final_rc=$IR_FINAL_EXIT_CODE
         ir_cleanup_runtime_indexes
         return "$_ir_main_final_rc"
     fi
     ir_warn "归档失败；目录证据和内部 manifest 仍保留在 $IR_ROOT"
+    [ ! -d "$IR_PROCESS_RAW_RECOVERY_ROOT" ] || \
+        ir_warn "包外进程原始证据回退目录: $IR_PROCESS_RAW_RECOVERY_ROOT"
     ir_cleanup_runtime_indexes
     return 20
 }

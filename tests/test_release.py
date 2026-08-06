@@ -20,14 +20,21 @@ class ReleaseContractTests(unittest.TestCase):
         schema = json.loads((ROOT / "schemas/schema_manifest.json").read_text(encoding="utf-8"))
         analyzer_init = (ROOT / "analyzer/irv15/__init__.py").read_text(encoding="utf-8")
         policy = (ROOT / "collector/core/policy.sh").read_text(encoding="utf-8")
-        self.assertRegex(release["product_version"], r"^\d+\.\d+\.\d+$")
+        finalize = (ROOT / "collector/modules/finalize.sh").read_text(encoding="utf-8")
+        self.assertRegex(
+            release["product_version"],
+            r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$",
+        )
         self.assertEqual(release["release_id"], f'linux-ir-v{release["product_version"]}')
-        self.assertEqual(release["stability"], "stable")
+        self.assertIn(release["stability"], {"development", "stable"})
         self.assertEqual(
             release["artifact_name"],
             f'collect_linux_ir_universal_{release["product_version"]}.sh',
         )
-        self.assertNotIn("-dev", release["release_id"])
+        if release["stability"] == "stable":
+            self.assertNotIn("-", release["product_version"])
+        else:
+            self.assertRegex(release["product_version"], r"-dev(?:\.|$)")
         self.assertNotIn("candidate", release["artifact_name"])
         self.assertEqual(schema["release_id"], release["release_id"])
         self.assertEqual(schema["schema_version"], release["schema_version"])
@@ -35,6 +42,10 @@ class ReleaseContractTests(unittest.TestCase):
         self.assertIn(f'quick-v{release["collector_api"]}', policy)
         self.assertIn(f'standard-v{release["collector_api"]}', policy)
         self.assertIn(f'extended-v{release["collector_api"]}', policy)
+        for table_name, table_version in schema["tables"].items():
+            self.assertIn(f'"{table_name}": "{table_version}"', finalize)
+        for format_name in schema.get("metadata_stream_formats", {}):
+            self.assertIn(f'"{format_name}":', finalize)
         self.assertEqual(list((ROOT / "collector/policies").glob("*.env")), [])
 
     def test_action_contracts_exactly_match_collector_actions(self) -> None:
@@ -127,6 +138,10 @@ class ReleaseContractTests(unittest.TestCase):
         )
         self.assertIn('setsid sh "$IR_SELF_PATH"', runner)
         self.assertIn("WORKER_READY_TIMEOUT", runner)
+        self.assertIn(
+            'IR_COLLECTOR_SOURCE_PATH=$(ir_existing_absolute_path "$0"',
+            main_source,
+        )
 
 
 if __name__ == "__main__":

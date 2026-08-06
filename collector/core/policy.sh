@@ -1,9 +1,14 @@
 # Profiles are resource envelopes. Core evidence domains are never disabled.
 
 ir_load_policy() {
+    # Diagnostic stderr is evidence-quality context, not an unbounded data
+    # channel. Keep one explicit policy value across profiles; stdout and
+    # primary evidence retain their separate per-action limits.
+    BOUNDED_STDERR_MAX_BYTES=65536
+    EVIDENCE_BUDGET_GUARD_UNITS=8
     case $PROFILE in
         quick)
-            POLICY_ID=quick-v15.2
+            POLICY_ID=quick-v15.3
             GLOBAL_TIMEOUT_SEC=900
             ACTION_TIMEOUT_SEC=120
             MAX_PROCESS_COUNT=32768
@@ -15,6 +20,8 @@ ir_load_policy() {
             MAX_PRIORITY_NET_TABLE_BYTES=1048576
             MAX_PRIORITY_NET_TRANSACTION_BYTES=4194304
             MAX_PRIORITY_NET_ACTION_BYTES=33554432
+            NETWORK_COMMAND_TIMEOUT_SEC=10
+            MAX_NETWORK_COMMAND_BYTES=16777216
             MAX_MAPPING_SAMPLES_PER_PROCESS=8
             MAX_SINGLE_SAMPLE_BYTES=268435456
             SAMPLE_BUDGET_BYTES=536870912
@@ -22,6 +29,10 @@ ir_load_policy() {
             FILE_ITEM_TIMEOUT_SEC=15
             RAW_BUDGET_BYTES=1073741824
             FINALIZE_RESERVE_BYTES=268435456
+            FINALIZE_TIMEOUT_SEC=300
+            MANIFEST_TIMEOUT_SEC=180
+            MAX_MANIFEST_BYTES=67108864
+            MAX_ARCHIVE_BYTES=2147483648
             MAX_CONFIG_FILE_BYTES=4194304
             MAX_PERSISTENCE_TREE_BYTES=67108864
             MAX_LOG_FILE_BYTES=8388608
@@ -35,7 +46,7 @@ ir_load_policy() {
             NATIVE_JOURNAL_BUDGET_BYTES=134217728
             ;;
         standard)
-            POLICY_ID=standard-v15.2
+            POLICY_ID=standard-v15.3
             GLOBAL_TIMEOUT_SEC=3600
             ACTION_TIMEOUT_SEC=300
             MAX_PROCESS_COUNT=65536
@@ -47,6 +58,8 @@ ir_load_policy() {
             MAX_PRIORITY_NET_TABLE_BYTES=2097152
             MAX_PRIORITY_NET_TRANSACTION_BYTES=8388608
             MAX_PRIORITY_NET_ACTION_BYTES=134217728
+            NETWORK_COMMAND_TIMEOUT_SEC=20
+            MAX_NETWORK_COMMAND_BYTES=67108864
             MAX_MAPPING_SAMPLES_PER_PROCESS=32
             MAX_SINGLE_SAMPLE_BYTES=1073741824
             SAMPLE_BUDGET_BYTES=4294967296
@@ -54,6 +67,10 @@ ir_load_policy() {
             FILE_ITEM_TIMEOUT_SEC=45
             RAW_BUDGET_BYTES=8589934592
             FINALIZE_RESERVE_BYTES=1073741824
+            FINALIZE_TIMEOUT_SEC=1200
+            MANIFEST_TIMEOUT_SEC=600
+            MAX_MANIFEST_BYTES=268435456
+            MAX_ARCHIVE_BYTES=17179869184
             MAX_CONFIG_FILE_BYTES=16777216
             MAX_PERSISTENCE_TREE_BYTES=268435456
             MAX_LOG_FILE_BYTES=33554432
@@ -67,7 +84,7 @@ ir_load_policy() {
             NATIVE_JOURNAL_BUDGET_BYTES=1073741824
             ;;
         extended)
-            POLICY_ID=extended-v15.2
+            POLICY_ID=extended-v15.3
             GLOBAL_TIMEOUT_SEC=10800
             ACTION_TIMEOUT_SEC=900
             MAX_PROCESS_COUNT=131072
@@ -79,6 +96,8 @@ ir_load_policy() {
             MAX_PRIORITY_NET_TABLE_BYTES=4194304
             MAX_PRIORITY_NET_TRANSACTION_BYTES=16777216
             MAX_PRIORITY_NET_ACTION_BYTES=536870912
+            NETWORK_COMMAND_TIMEOUT_SEC=30
+            MAX_NETWORK_COMMAND_BYTES=134217728
             MAX_MAPPING_SAMPLES_PER_PROCESS=128
             MAX_SINGLE_SAMPLE_BYTES=4294967296
             SAMPLE_BUDGET_BYTES=17179869184
@@ -86,6 +105,10 @@ ir_load_policy() {
             FILE_ITEM_TIMEOUT_SEC=90
             RAW_BUDGET_BYTES=34359738368
             FINALIZE_RESERVE_BYTES=2147483648
+            FINALIZE_TIMEOUT_SEC=3600
+            MANIFEST_TIMEOUT_SEC=1800
+            MAX_MANIFEST_BYTES=1073741824
+            MAX_ARCHIVE_BYTES=68719476736
             MAX_CONFIG_FILE_BYTES=67108864
             MAX_PERSISTENCE_TREE_BYTES=1073741824
             MAX_LOG_FILE_BYTES=134217728

@@ -12,6 +12,39 @@ ROOT = Path(__file__).resolve().parents[1]
 
 @unittest.skipUnless(os.name == "posix", "requires Linux /proc")
 class SampleFailurePropagationTests(unittest.TestCase):
+    def test_no_candidate_run_still_initializes_declared_sample_identity_table(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            script = f'''\
+set -eu
+. "{ROOT / 'collector/core/common.sh'}"
+. "{ROOT / 'collector/modules/transactions.sh'}"
+IR_ROOT="{temp}/case"
+IR_CURRENT_ACTION_DIR="$IR_ROOT/01_raw/actions/test"
+mkdir -p "$IR_CURRENT_ACTION_DIR" "$IR_ROOT/01_raw/volatile" \
+    "$IR_ROOT/02_host_advisory" "$IR_ROOT/03_samples"
+: > "$IR_CURRENT_ACTION_DIR/artifact_refs.txt"
+printf 'candidate_id\tprocess_id\tpid\tstart_ticks\ttier\tmain_deleted\tmain_temp\tmain_memfd\tmap_deleted_exec\tmap_memfd_exec\tmap_rwx_anon\tioc_match\n' \
+    > "$IR_ROOT/02_host_advisory/candidates.tsv"
+IR_ACTION_STATUS=''
+IR_ACTION_DETAIL=NONE
+IR_ACTION_OUTPUT_COUNT=0
+IR_TRANSACTION_BOUNDED=0
+IR_SAMPLE_COMPLETE_COUNT=0
+module_priority_process_transactions
+[ "$IR_ACTION_STATUS" = EMPTY_VALIDATED ]
+expected='source_id\tpre_provider\tpre_strength\tpost_provider\tpost_strength\tidentity_state'
+[ "$(head -n 1 "$IR_ROOT/03_samples/source_identities.tsv")" = "$(printf "$expected")" ]
+grep -qx '03_samples/source_identities.tsv' "$IR_CURRENT_ACTION_DIR/artifact_refs.txt"
+'''
+            result = subprocess.run(
+                ["/bin/sh", "-c", script],
+                text=True,
+                capture_output=True,
+                timeout=10,
+                check=False,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr + "\n" + result.stdout)
+
     def test_retained_staging_files_consume_sample_budget(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             script = f'''\

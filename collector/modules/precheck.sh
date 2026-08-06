@@ -2,13 +2,42 @@ ir_capture_tool_record() {
     _ir_tool=$1
     _ir_tool_path=$(command -v "$_ir_tool" 2>/dev/null) || _ir_tool_path=''
     if [ -z "$_ir_tool_path" ]; then
-        printf '%s\tMISSING\tNONE\tNONE\n' "$_ir_tool" >> "$IR_ROOT/00_case/tool_inventory.tsv"
+        printf '%s\tMISSING\tNONE\tNONE\tUNAVAILABLE\tUNAVAILABLE\n' "$_ir_tool" \
+            >> "$IR_ROOT/00_case/tool_inventory.tsv"
         return 1
     fi
     _ir_tool_hex=$(ir_path_hex "$_ir_tool_path" 2>/dev/null) || _ir_tool_hex=UNAVAILABLE
-    _ir_tool_hash=UNAVAILABLE
-    [ -f "$_ir_tool_path" ] && _ir_tool_hash=$(ir_hash_file "$_ir_tool_path" 2>/dev/null || printf 'UNAVAILABLE')
-    printf '%s\tPRESENT\t%s\t%s\n' "$_ir_tool" "$_ir_tool_hex" "$_ir_tool_hash" \
+    _ir_tool_identity=$(ir_file_identity "$_ir_tool_path" 2>/dev/null) || _ir_tool_identity=UNAVAILABLE
+    _ir_tool_provider=UNAVAILABLE
+    _ir_tool_strength=UNAVAILABLE
+    if ir_identity_decode "$_ir_tool_identity"; then
+        _ir_tool_provider=$IR_IDENTITY_PROVIDER
+        _ir_tool_strength=$IR_IDENTITY_STRENGTH
+    fi
+    _ir_tool_object_id=''
+    while IFS="$IR_TAB" read -r _ir_obj_id _ir_obj_provider _ir_obj_strength \
+        _ir_obj_identity _ir_obj_path_hex
+    do
+        [ "$_ir_obj_id" = object_id ] && continue
+        [ "$_ir_tool_identity" != UNAVAILABLE ] || continue
+        if [ "$_ir_obj_identity" = "$_ir_tool_identity" ]; then
+            _ir_tool_object_id=$_ir_obj_id
+            break
+        fi
+    done < "$IR_ROOT/00_case/tool_objects.tsv"
+    if [ -z "$_ir_tool_object_id" ]; then
+        IR_TOOL_OBJECT_SEQ=$((IR_TOOL_OBJECT_SEQ + 1))
+        _ir_tool_object_id=$(printf 'tool-object-%04d' "$IR_TOOL_OBJECT_SEQ")
+        printf '%s\t%s\t%s\t%s\t%s\n' "$_ir_tool_object_id" "$_ir_tool_provider" \
+            "$_ir_tool_strength" "$_ir_tool_identity" "$_ir_tool_hex" \
+            >> "$IR_ROOT/00_case/tool_objects.tsv"
+    fi
+    # Host tool hashes are intentionally absent: without a trusted baseline
+    # they do not support a collection decision.  Identity objects still show
+    # aliases such as many BusyBox applets without repeatedly reading the same
+    # executable.  Supplied toolbox/probe and evidence manifests remain hashed.
+    printf '%s\tPRESENT\t%s\t%s\t%s\t%s\n' "$_ir_tool" "$_ir_tool_hex" \
+        "$_ir_tool_object_id" "$_ir_tool_provider" "$_ir_tool_strength" \
         >> "$IR_ROOT/00_case/tool_inventory.tsv"
     return 0
 }
@@ -61,14 +90,30 @@ module_precheck_identity() {
         > "$IR_ROOT/00_case/collector_identity.tsv"
     ir_record_output 00_case/collector_identity.tsv
 
-    printf 'clock_id\trealtime_epoch\tmonotonic_ns\ttimezone_raw_ref\n' > "$IR_ROOT/00_case/clock.tsv"
+    _ir_clock_now=$(ir_now_epoch)
+    _ir_clock_reference=NONE
+    _ir_clock_offset=UNKNOWN
+    _ir_clock_trust=UNSPECIFIED
+    if ir_is_uint "${REFERENCE_EPOCH:-}"; then
+        _ir_clock_reference=$REFERENCE_EPOCH
+        _ir_clock_offset=$((_ir_clock_now - REFERENCE_EPOCH))
+        _ir_clock_abs=$_ir_clock_offset
+        [ "$_ir_clock_abs" -ge 0 ] || _ir_clock_abs=$((-_ir_clock_abs))
+        if [ "$_ir_clock_abs" -le 300 ]; then
+            _ir_clock_trust=TRUSTED_WITHIN_300_SECONDS
+        else
+            _ir_clock_trust=UNTRUSTED_REFERENCE_SKEW
+        fi
+    fi
+    printf 'clock_id\trealtime_epoch\tmonotonic_ns\ttimezone_raw_ref\treference_epoch\toffset_seconds\ttrust_state\n' > "$IR_ROOT/00_case/clock.tsv"
     if command -v date >/dev/null 2>&1; then
         date '+%Z %z' > "$IR_ROOT/01_raw/kernel/timezone.raw" 2>> "$IR_CURRENT_ACTION_DIR/stderr.raw" || :
     else
         : > "$IR_ROOT/01_raw/kernel/timezone.raw"
     fi
-    printf 'precheck\t%s\t%s\t%s\n' "$(ir_now_epoch)" "$(ir_monotonic_ns)" \
-        '01_raw/kernel/timezone.raw' >> "$IR_ROOT/00_case/clock.tsv"
+    printf 'precheck\t%s\t%s\t%s\t%s\t%s\t%s\n' "$_ir_clock_now" "$(ir_monotonic_ns)" \
+        '01_raw/kernel/timezone.raw' "$_ir_clock_reference" "$_ir_clock_offset" "$_ir_clock_trust" \
+        >> "$IR_ROOT/00_case/clock.tsv"
     ir_record_output 00_case/clock.tsv
 
     if [ "$_ir_uid" != 0 ]; then
@@ -82,10 +127,14 @@ module_precheck_identity() {
 }
 
 module_precheck_capabilities() {
-    printf 'tool\tstate\tpath_hex\tsha256\n' > "$IR_ROOT/00_case/tool_inventory.tsv"
+    printf 'tool\tstate\tpath_hex\tobject_id\tidentity_provider\tidentity_strength\n' \
+        > "$IR_ROOT/00_case/tool_inventory.tsv"
+    printf 'object_id\tidentity_provider\tidentity_strength\tidentity_record\tcanonical_path_hex\n' \
+        > "$IR_ROOT/00_case/tool_objects.tsv"
+    IR_TOOL_OBJECT_SEQ=0
     _ir_present=0
     _ir_missing=0
-    for _ir_tool in sh date id mkdir rm mv cp dd od tr wc du stat readlink find sort xargs tar gzip sha256sum openssl awk sed grep getconf df sync ip ss journalctl systemctl crontab getfacl getcap lsattr setsid
+    for _ir_tool in sh date id mkdir rm mv cp dd od tr wc du stat readlink find sort xargs tar gzip sha256sum openssl awk sed grep getconf df sync sleep ip ss journalctl systemctl crontab getfacl getcap lsattr setsid
     do
         if ir_capture_tool_record "$_ir_tool"; then
             _ir_present=$((_ir_present + 1))
@@ -94,6 +143,7 @@ module_precheck_capabilities() {
         fi
     done
     ir_record_output 00_case/tool_inventory.tsv
+    ir_record_output 00_case/tool_objects.tsv
 
     printf 'capability\tstate\tsource\n' > "$IR_ROOT/00_case/capability_matrix.tsv"
     for _ir_node in proc proc_pid proc_net proc_modules proc_mounts sysfs cgroup
@@ -113,12 +163,50 @@ module_precheck_capabilities() {
             printf '%s\tUNAVAILABLE\tHOST_KERNEL_VIEW\n' "$_ir_node"
         fi
     done >> "$IR_ROOT/00_case/capability_matrix.tsv"
+
+    _ir_identity_state=UNAVAILABLE
+    if command -v ir_identity_provider_detect >/dev/null 2>&1; then
+        _ir_identity_state=$(ir_identity_provider_detect 2>/dev/null) || _ir_identity_state=UNAVAILABLE
+    elif command -v stat >/dev/null 2>&1 && stat -Lc '%d:%i:%s:%Y:%f' -- /proc/self/exe >/dev/null 2>&1; then
+        _ir_identity_state=PRIMARY_STAT
+    fi
+    printf 'file_identity\t%s\tFUNCTION_PROBE\n' "$_ir_identity_state" \
+        >> "$IR_ROOT/00_case/capability_matrix.tsv"
+
+    _ir_archive_state=$(ir_probe_archive_backend 2>/dev/null) || _ir_archive_state=UNAVAILABLE
+    printf 'archive_gzip\t%s\tFUNCTION_PROBE\n' "$_ir_archive_state" \
+        >> "$IR_ROOT/00_case/capability_matrix.tsv"
+
+    _ir_sha256_state=$(ir_sha256_backend_detect /proc/self/stat 10 \
+        "$IR_CURRENT_ACTION_DIR/sha256_backend_probe" 2>/dev/null) || _ir_sha256_state=UNAVAILABLE
+    printf 'manifest_sha256\t%s\tFUNCTION_PROBE\n' "$_ir_sha256_state" \
+        >> "$IR_ROOT/00_case/capability_matrix.tsv"
+
+    _ir_metadata_state=UNAVAILABLE
+    if command -v find >/dev/null 2>&1 && find /proc/self -maxdepth 0 -printf '' >/dev/null 2>&1; then
+        _ir_metadata_state=GNU_FIND_METADATA
+    elif command -v ir_portable_metadata_supported >/dev/null 2>&1 && ir_portable_metadata_supported; then
+        _ir_metadata_state=PORTABLE_NUL_METADATA
+    elif command -v find >/dev/null 2>&1 && find /proc/self -maxdepth 0 -print0 >/dev/null 2>&1; then
+        _ir_metadata_state=PATH_ONLY
+    fi
+    printf 'metadata_walk\t%s\tFUNCTION_PROBE\n' "$_ir_metadata_state" \
+        >> "$IR_ROOT/00_case/capability_matrix.tsv"
+
+    _ir_self_state=$(sed -n 's/^state[[:space:]]*//p' "$IR_ROOT/99_diagnostics/self_image.tsv" 2>/dev/null | head -n 1)
+    if [ "$_ir_self_state" = PINNED ] && command -v setsid >/dev/null 2>&1; then
+        _ir_isolation_state=PROCESS_GROUP
+    else
+        _ir_isolation_state=PROCESS_TREE_FALLBACK
+    fi
+    printf 'action_isolation\t%s\tSELF_IMAGE_AND_SETSID\n' "$_ir_isolation_state" \
+        >> "$IR_ROOT/00_case/capability_matrix.tsv"
     ir_record_output 00_case/capability_matrix.tsv
     ir_record_supplied_component toolbox "$TOOLBOX" "$TOOLBOX_SHA256"
     ir_record_supplied_component probe "$PROBE" "$PROBE_SHA256"
     ir_record_output 00_case/supplied_components.tsv
 
-    if ! command -v sha256sum >/dev/null 2>&1 && ! command -v openssl >/dev/null 2>&1; then
+    if [ "$_ir_sha256_state" = UNAVAILABLE ]; then
         ir_set_action_status UNSUPPORTED NO_SHA256_IMPLEMENTATION
         printf 'present=%s missing=%s\n' "$_ir_present" "$_ir_missing"
         return 127
@@ -128,7 +216,25 @@ module_precheck_capabilities() {
         printf 'present=%s missing=%s\n' "$_ir_present" "$_ir_missing"
         return 13
     fi
-    ir_set_action_status SUCCESS CAPABILITY_MATRIX_RECORDED
+    _ir_core_gap=0
+    _ir_functional_fallback=0
+    [ "$_ir_identity_state" != UNAVAILABLE ] || _ir_core_gap=1
+    case $_ir_identity_state in *_STRONG) ;; UNAVAILABLE) ;; *) _ir_functional_fallback=1 ;; esac
+    [ "$_ir_archive_state" != UNAVAILABLE ] || _ir_core_gap=1
+    case $_ir_archive_state in PIPELINE_TAR_GZIP) _ir_functional_fallback=1 ;; esac
+    case $_ir_metadata_state in
+        GNU_FIND_METADATA) ;;
+        PORTABLE_NUL_METADATA) _ir_functional_fallback=1 ;;
+        *) _ir_core_gap=1 ;;
+    esac
+    [ "$_ir_isolation_state" = PROCESS_GROUP ] || _ir_functional_fallback=1
+    if [ "$_ir_core_gap" -gt 0 ]; then
+        ir_set_action_status PARTIAL CORE_CAPABILITY_FALLBACK_OR_GAP
+    elif [ "$_ir_functional_fallback" -gt 0 ]; then
+        ir_set_action_status SUCCESS CAPABILITY_MATRIX_RECORDED_WITH_FUNCTIONAL_FALLBACK
+    else
+        ir_set_action_status SUCCESS CAPABILITY_MATRIX_RECORDED
+    fi
     printf 'present=%s missing=%s\n' "$_ir_present" "$_ir_missing"
     return 0
 }
