@@ -864,9 +864,13 @@ ir_capture_find_metadata() {
         set -- "$@" \( -path "$IR_ROOT" -o -path "$IR_ROOT/*" \) -prune -o
     fi
     if find "$_ir_cfm_root" -maxdepth 0 -printf '' >/dev/null 2>&1; then
-        ir_run_bounded_command "$_ir_cfm_seconds" "$_ir_cfm_max_bytes" "$_ir_cfm_destination" \
-            "${_ir_cfm_destination}.stderr.raw" "$@" \
-            -printf '%y\0%m\0%U\0%G\0%s\0%T@\0%D\0%i\0%p\0'
+        if ir_run_bounded_command "$_ir_cfm_seconds" "$_ir_cfm_max_bytes" \
+            "$_ir_cfm_destination" "${_ir_cfm_destination}.stderr.raw" "$@" \
+            -printf '%y\0%m\0%U\0%G\0%s\0%T@\0%D\0%i\0%p\0'; then
+            _ir_cfm_rc=0
+        else
+            _ir_cfm_rc=$?
+        fi
         if [ "$_ir_cfm_depth" = ALL ]; then
             _ir_cfm_mode=FULL_METADATA
         else
@@ -877,11 +881,21 @@ ir_capture_find_metadata() {
         ir_write_portable_metadata_helper "$_ir_cfm_helper" || return 1
         if find "$_ir_cfm_root" -maxdepth 0 -exec sh -c 'printf x' sh '{}' + \
             >/dev/null 2>&1; then
-            ir_run_bounded_command "$_ir_cfm_seconds" "$_ir_cfm_max_bytes" "$_ir_cfm_destination" \
-                "${_ir_cfm_destination}.stderr.raw" "$@" -exec "$_ir_cfm_helper" '{}' +
+            if ir_run_bounded_command "$_ir_cfm_seconds" "$_ir_cfm_max_bytes" \
+                "$_ir_cfm_destination" "${_ir_cfm_destination}.stderr.raw" "$@" \
+                -exec "$_ir_cfm_helper" '{}' +; then
+                _ir_cfm_rc=0
+            else
+                _ir_cfm_rc=$?
+            fi
         else
-            ir_run_bounded_command "$_ir_cfm_seconds" "$_ir_cfm_max_bytes" "$_ir_cfm_destination" \
-                "${_ir_cfm_destination}.stderr.raw" "$@" -exec "$_ir_cfm_helper" '{}' \;
+            if ir_run_bounded_command "$_ir_cfm_seconds" "$_ir_cfm_max_bytes" \
+                "$_ir_cfm_destination" "${_ir_cfm_destination}.stderr.raw" "$@" \
+                -exec "$_ir_cfm_helper" '{}' \;; then
+                _ir_cfm_rc=0
+            else
+                _ir_cfm_rc=$?
+            fi
         fi
         if [ "$_ir_cfm_depth" = ALL ]; then
             _ir_cfm_mode=PORTABLE_METADATA_V1
@@ -889,15 +903,18 @@ ir_capture_find_metadata() {
             _ir_cfm_mode="TARGETED_PORTABLE_METADATA_V1_DEPTH_${_ir_cfm_depth}"
         fi
     else
-        ir_run_bounded_command "$_ir_cfm_seconds" "$_ir_cfm_max_bytes" "$_ir_cfm_destination" \
-            "${_ir_cfm_destination}.stderr.raw" "$@" -print0
+        if ir_run_bounded_command "$_ir_cfm_seconds" "$_ir_cfm_max_bytes" \
+            "$_ir_cfm_destination" "${_ir_cfm_destination}.stderr.raw" "$@" -print0; then
+            _ir_cfm_rc=0
+        else
+            _ir_cfm_rc=$?
+        fi
         if [ "$_ir_cfm_depth" = ALL ]; then
             _ir_cfm_mode=PATH_ONLY
         else
             _ir_cfm_mode="TARGETED_PATH_ONLY_DEPTH_${_ir_cfm_depth}"
         fi
     fi
-    _ir_cfm_rc=$?
     [ -s "$_ir_cfm_destination" ] && ir_record_output "${_ir_cfm_destination#"$IR_ROOT"/}"
     printf '%s\n' "$_ir_cfm_mode" > "${_ir_cfm_destination}.mode.raw"
     ir_record_output "${_ir_cfm_destination#"$IR_ROOT"/}.mode.raw"

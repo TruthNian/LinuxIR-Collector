@@ -407,6 +407,41 @@ ir_capture_find_metadata "{scan_root}" "$out" 10 1048576 2
         self.assertIn(b"LS_LNDI\x00WEAK\x00", payload)
         self.assertIn(str(target).encode() + b"\x00", payload)
 
+    def test_metadata_capture_propagates_bounded_output_status(self) -> None:
+        with tempfile.TemporaryDirectory() as raw_temp:
+            temp = Path(raw_temp)
+            scan_root = temp / "scan"
+            scan_root.mkdir()
+            for index in range(400):
+                (scan_root / f"metadata-fixture-{index:03d}.raw").write_text(
+                    "fixture\n", encoding="ascii"
+                )
+            script = f'''\
+set -eu
+. "{ROOT / 'collector/core/common.sh'}"
+. "{ROOT / 'collector/core/budget.sh'}"
+IR_ROOT="{temp}/case"
+IR_CURRENT_ACTION_DIR="$IR_ROOT/action"
+mkdir -p "$IR_CURRENT_ACTION_DIR"
+: > "$IR_CURRENT_ACTION_DIR/artifact_refs.txt"
+IR_ACTION_OUTPUT_COUNT=0
+ACTION_TIMEOUT_SEC=10
+IR_ACTION_DEADLINE_MONO_SEC=$(( $(ir_monotonic_sec) + 10 ))
+IR_GLOBAL_DEADLINE_MONO_SEC=$(( $(ir_monotonic_sec) + 10 ))
+out="$IR_ROOT/metadata.nul"
+metadata_rc=0
+if ir_capture_find_metadata "{scan_root}" "$out" 10 8192 2; then
+    :
+else
+    metadata_rc=$?
+fi
+[ "$metadata_rc" -eq 125 ]
+[ "$(wc -c < "$out")" -le 8192 ]
+[ "$(cat "$out.mode.raw")" = TARGETED_FULL_METADATA_DEPTH_2 ]
+'''
+            result = self._run(script)
+        self.assertEqual(result.returncode, 0, result.stderr + "\n" + result.stdout)
+
     def test_log_capture_uses_weak_identity_and_exact_head_tail_without_stat(self) -> None:
         with tempfile.TemporaryDirectory() as raw_temp:
             temp = Path(raw_temp)
