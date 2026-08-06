@@ -58,6 +58,57 @@ grep -q '^identity_state[[:space:]]CHANGED_DURING_READ$' "{small}.identity.tsv"
             result = self._run(script)
         self.assertEqual(result.returncode, 0, result.stderr + "\n" + result.stdout)
 
+    def test_proc_mountinfo_is_pinned_to_the_action_shell_pid(self) -> None:
+        with tempfile.TemporaryDirectory() as raw_temp:
+            temp = Path(raw_temp)
+            script = f'''\
+set -eu
+. "{ROOT / 'collector/core/common.sh'}"
+. "{ROOT / 'collector/core/budget.sh'}"
+. "{ROOT / 'collector/modules/kernel.sh'}"
+IR_ROOT="{temp}/case"
+IR_CURRENT_ACTION_DIR="$IR_ROOT/action"
+mkdir -p "$IR_ROOT/01_raw/kernel" "$IR_CURRENT_ACTION_DIR"
+: > "$IR_CURRENT_ACTION_DIR/artifact_refs.txt"
+IR_ACTION_OUTPUT_COUNT=0
+ACTION_TIMEOUT_SEC=10
+IR_ACTION_DEADLINE_MONO_SEC=$(( $(ir_monotonic_sec) + 10 ))
+IR_GLOBAL_DEADLINE_MONO_SEC=$(( $(ir_monotonic_sec) + 10 ))
+out="$IR_ROOT/01_raw/kernel/fixed_mountinfo.raw"
+capture_rc=0
+if ir_capture_bounded_file "/proc/self/mountinfo" "$out" 1048576; then
+    :
+else
+    capture_rc=$?
+fi
+[ "$capture_rc" -eq "$IR_CAPTURE_RC_WEAK_IDENTITY" ]
+[ "$IR_LAST_CAPTURE_IDENTITY_STATE" = WEAKLY_OBSERVED ]
+[ -s "$out" ]
+grep -q '^capture_policy[[:space:]]DYNAMIC_SNAPSHOT$' "$out.identity.tsv"
+grep -q '^source_class[[:space:]]DYNAMIC_PSEUDO$' "$out.identity.tsv"
+expected_read_hex=$(ir_path_hex "/proc/$$/mountinfo")
+grep -q "^read_source_hex[[:space:]]$expected_read_hex$" "$out.identity.tsv"
+
+mountinfo_source=NONE
+ir_capture_bounded_file() {{
+    case $2 in
+        */mounts.raw) mountinfo_source=$1 ;;
+    esac
+    return 4
+}}
+ir_run_bounded_command() {{ return 127; }}
+ir_record_output() {{ :; }}
+ir_set_action_status() {{ IR_ACTION_STATUS=$1; IR_ACTION_DETAIL=$2; }}
+MAX_CONFIG_FILE_BYTES=1048576
+MAX_PERSISTENCE_TREE_BYTES=1048576
+set +e
+module_kernel_baseline >/dev/null 2>&1
+set -e
+[ "$mountinfo_source" = "/proc/$$/mountinfo" ]
+'''
+            result = self._run(script)
+        self.assertEqual(result.returncode, 0, result.stderr + "\n" + result.stdout)
+
     def test_bounded_head_tail_preserves_bytes_and_exports_changed_identity(self) -> None:
         with tempfile.TemporaryDirectory() as raw_temp:
             temp = Path(raw_temp)

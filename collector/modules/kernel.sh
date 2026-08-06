@@ -1,4 +1,9 @@
 module_kernel_baseline() {
+    # /proc/self is resolved independently by each external helper.  A
+    # pre-read stat, the copy process and the post-read stat would therefore
+    # observe three different pseudo-files.  Pin observer-relative procfs
+    # evidence to this action worker before handing the path to helpers.
+    _ir_kernel_proc_root="/proc/$$"
     _ir_kernel_core_ok=0
     _ir_kernel_core_fail=0
     _ir_kernel_core_bounded=0
@@ -10,7 +15,7 @@ module_kernel_baseline() {
     for _ir_pair in \
         'modules:/proc/modules' \
         'cmdline:/proc/cmdline' \
-        'mounts:/proc/self/mountinfo' \
+        "mounts:${_ir_kernel_proc_root}/mountinfo" \
         'filesystems:/proc/filesystems' \
         'misc:/proc/misc' \
         'interrupts:/proc/interrupts' \

@@ -15,6 +15,11 @@ IR_CAPTURE_RC_WEAK_IDENTITY=${IR_CAPTURE_RC_WEAK_IDENTITY:-10}
 IR_CAPTURE_RC_CHANGED_DURING_READ=${IR_CAPTURE_RC_CHANGED_DURING_READ:-11}
 IR_LAST_CAPTURE_IDENTITY_STATE=${IR_LAST_CAPTURE_IDENTITY_STATE:-NOT_EVALUATED}
 IR_LAST_CAPTURE_IDENTITY_SIDECAR_REF=${IR_LAST_CAPTURE_IDENTITY_SIDECAR_REF:-NONE}
+IR_LAST_CAPTURE_LOGICAL_SOURCE=${IR_LAST_CAPTURE_LOGICAL_SOURCE:-NONE}
+IR_LAST_CAPTURE_READ_SOURCE=${IR_LAST_CAPTURE_READ_SOURCE:-NONE}
+IR_LAST_CAPTURE_SOURCE_CLASS=${IR_LAST_CAPTURE_SOURCE_CLASS:-UNKNOWN}
+IR_LAST_CAPTURE_SOURCE_FSTYPE=${IR_LAST_CAPTURE_SOURCE_FSTYPE:-UNKNOWN}
+IR_LAST_CAPTURE_SOURCE_CLASS_PROVIDER=${IR_LAST_CAPTURE_SOURCE_CLASS_PROVIDER:-UNKNOWN}
 
 ir_process_tree_pids() {
     _ir_kpt_root=$1
@@ -551,11 +556,166 @@ ir_copy_tail_bounded() {
     return 127
 }
 
+ir_capture_source_statfs() {
+    _ir_css_path=$1
+    command -v stat >/dev/null 2>&1 || return 127
+    _ir_css_value=$(LC_ALL=C stat -L -f -c '%T' -- "$_ir_css_path" 2>/dev/null) || \
+        _ir_css_value=$(LC_ALL=C stat -L -f -c '%T' "$_ir_css_path" 2>/dev/null) || \
+        _ir_css_value=$(LC_ALL=C stat -f -c '%T' "$_ir_css_path" 2>/dev/null) || return 1
+    ir_is_safe_id "$_ir_css_value" || return 1
+    printf '%s\n' "$_ir_css_value"
+}
+
+ir_capture_source_classify() {
+    _ir_csc_path=$1
+    IR_CAPTURE_CLASSIFY_CLASS=STRICT_REGULAR
+    IR_CAPTURE_CLASSIFY_FSTYPE=UNKNOWN
+    IR_CAPTURE_CLASSIFY_PROVIDER=DEFAULT
+    case $_ir_csc_path in
+        /proc/*|/sys/*)
+            _ir_csc_fstype=$(ir_capture_source_statfs "$_ir_csc_path" 2>/dev/null) || \
+                _ir_csc_fstype=UNKNOWN
+            if [ "$_ir_csc_fstype" != UNKNOWN ]; then
+                IR_CAPTURE_CLASSIFY_FSTYPE=$_ir_csc_fstype
+                IR_CAPTURE_CLASSIFY_PROVIDER=STATFS
+                case $_ir_csc_fstype in
+                    proc|procfs|sysfs|securityfs|selinuxfs|cgroup|cgroup2|debugfs|tracefs|configfs|pstore|efivarfs|bpf|mqueue|devpts|fusectl)
+                        IR_CAPTURE_CLASSIFY_CLASS=DYNAMIC_PSEUDO
+                        ;;
+                esac
+                return 0
+            fi
+            # Without statfs, prefer an explicitly weak snapshot for kernel
+            # pseudo-files.  Paths that traverse procfs magic links into a
+            # regular filesystem stay strict rather than being weakened only
+            # because their lexical path begins with /proc.
+            case $_ir_csc_path in
+                /proc/[0-9]*/root/*|/proc/[0-9]*/cwd/*|/proc/[0-9]*/fd/*/*)
+                    IR_CAPTURE_CLASSIFY_PROVIDER=PATH_ESCAPE_FALLBACK
+                    ;;
+                *)
+                    IR_CAPTURE_CLASSIFY_CLASS=DYNAMIC_PSEUDO
+                    IR_CAPTURE_CLASSIFY_PROVIDER=PATH_FALLBACK
+                    ;;
+            esac
+            ;;
+    esac
+}
+
+ir_capture_source_plan() {
+    _ir_csp_logical=$1
+    _ir_csp_read=$_ir_csp_logical
+    case $_ir_csp_logical in
+        /proc/self) _ir_csp_read="/proc/$$" ;;
+        /proc/self/*) _ir_csp_read="/proc/$$/${_ir_csp_logical#/proc/self/}" ;;
+    esac
+    ir_capture_source_classify "$_ir_csp_read" || return 1
+    IR_LAST_CAPTURE_LOGICAL_SOURCE=$_ir_csp_logical
+    IR_LAST_CAPTURE_READ_SOURCE=$_ir_csp_read
+    IR_LAST_CAPTURE_SOURCE_CLASS=$IR_CAPTURE_CLASSIFY_CLASS
+    IR_LAST_CAPTURE_SOURCE_FSTYPE=$IR_CAPTURE_CLASSIFY_FSTYPE
+    IR_LAST_CAPTURE_SOURCE_CLASS_PROVIDER=$IR_CAPTURE_CLASSIFY_PROVIDER
+}
+
+ir_capture_pre_identity() {
+    _ir_cpi_source=$1
+    if _ir_cpi_identity=$(ir_file_identity "$_ir_cpi_source" 2>/dev/null); then
+        ir_identity_decode "$_ir_cpi_identity" || return 1
+        IR_CAPTURE_PRE_IDENTITY=$_ir_cpi_identity
+        IR_CAPTURE_PRE_SIZE=$IR_IDENTITY_SIZE
+        return 0
+    fi
+    [ "$IR_LAST_CAPTURE_SOURCE_CLASS" = DYNAMIC_PSEUDO ] || return 1
+    IR_CAPTURE_PRE_IDENTITY=UNAVAILABLE
+    IR_CAPTURE_PRE_SIZE=UNKNOWN
+    return 0
+}
+
 ir_capture_identity_reset() {
     IR_LAST_CAPTURE_IDENTITY_STATE=NOT_EVALUATED
     IR_LAST_CAPTURE_IDENTITY_SIDECAR_REF=NONE
     IR_LAST_CAPTURE_PRE_STRENGTH=UNKNOWN
     IR_LAST_CAPTURE_POST_STRENGTH=UNKNOWN
+    IR_LAST_CAPTURE_LOGICAL_SOURCE=NONE
+    IR_LAST_CAPTURE_READ_SOURCE=NONE
+    IR_LAST_CAPTURE_SOURCE_CLASS=UNKNOWN
+    IR_LAST_CAPTURE_SOURCE_FSTYPE=UNKNOWN
+    IR_LAST_CAPTURE_SOURCE_CLASS_PROVIDER=UNKNOWN
+}
+
+ir_capture_dynamic_identity_sidecar() {
+    _ir_cds_destination=$1
+    _ir_cds_pre=$2
+    _ir_cds_post=$3
+    _ir_cds_initial_class=$IR_LAST_CAPTURE_SOURCE_CLASS
+    _ir_cds_initial_fstype=$IR_LAST_CAPTURE_SOURCE_FSTYPE
+    _ir_cds_initial_provider=$IR_LAST_CAPTURE_SOURCE_CLASS_PROVIDER
+    _ir_cds_pre_provider=UNAVAILABLE
+    _ir_cds_pre_strength=UNKNOWN
+    _ir_cds_post_provider=UNAVAILABLE
+    _ir_cds_post_strength=UNKNOWN
+    if [ "$_ir_cds_pre" != UNAVAILABLE ] && ir_identity_decode "$_ir_cds_pre"; then
+        _ir_cds_pre_provider=$IR_IDENTITY_PROVIDER
+        _ir_cds_pre_strength=$IR_IDENTITY_STRENGTH
+    fi
+    if [ "$_ir_cds_post" != UNAVAILABLE ] && ir_identity_decode "$_ir_cds_post"; then
+        _ir_cds_post_provider=$IR_IDENTITY_PROVIDER
+        _ir_cds_post_strength=$IR_IDENTITY_STRENGTH
+    fi
+    IR_LAST_CAPTURE_PRE_STRENGTH=$_ir_cds_pre_strength
+    IR_LAST_CAPTURE_POST_STRENGTH=$_ir_cds_post_strength
+
+    ir_capture_source_classify "$IR_LAST_CAPTURE_READ_SOURCE" || :
+    _ir_cds_post_class=${IR_CAPTURE_CLASSIFY_CLASS:-UNKNOWN}
+    _ir_cds_post_fstype=${IR_CAPTURE_CLASSIFY_FSTYPE:-UNKNOWN}
+    _ir_cds_post_class_provider=${IR_CAPTURE_CLASSIFY_PROVIDER:-UNKNOWN}
+    _ir_cds_state=WEAKLY_OBSERVED
+    _ir_cds_change_reason=NONE
+    if [ "$_ir_cds_pre" != UNAVAILABLE ] && [ "$_ir_cds_post" = UNAVAILABLE ]; then
+        _ir_cds_state=CHANGED_DURING_READ
+        _ir_cds_change_reason=SOURCE_DISAPPEARED
+    elif [ "$_ir_cds_initial_fstype" != UNKNOWN ] && \
+         [ "$_ir_cds_post_fstype" != UNKNOWN ] && \
+         [ "$_ir_cds_initial_fstype" != "$_ir_cds_post_fstype" ]; then
+        _ir_cds_state=CHANGED_DURING_READ
+        _ir_cds_change_reason=SOURCE_FILESYSTEM_CHANGED
+    elif [ "$_ir_cds_initial_class" = DYNAMIC_PSEUDO ] && \
+         [ "$_ir_cds_post_class" = STRICT_REGULAR ] && \
+         [ "$_ir_cds_post_class_provider" = STATFS ]; then
+        _ir_cds_state=CHANGED_DURING_READ
+        _ir_cds_change_reason=SOURCE_CLASS_CHANGED
+    fi
+    IR_LAST_CAPTURE_IDENTITY_STATE=$_ir_cds_state
+    _ir_cds_logical_hex=$(ir_path_hex "$IR_LAST_CAPTURE_LOGICAL_SOURCE" 2>/dev/null) || \
+        _ir_cds_logical_hex=UNAVAILABLE
+    _ir_cds_read_hex=$(ir_path_hex "$IR_LAST_CAPTURE_READ_SOURCE" 2>/dev/null) || \
+        _ir_cds_read_hex=UNAVAILABLE
+    {
+        printf 'field\tvalue\n'
+        printf 'identity_state\t%s\n' "$_ir_cds_state"
+        printf 'capture_policy\tDYNAMIC_SNAPSHOT\n'
+        printf 'source_class\tDYNAMIC_PSEUDO\n'
+        printf 'source_fstype\t%s\n' "$_ir_cds_initial_fstype"
+        printf 'source_class_provider\t%s\n' "$_ir_cds_initial_provider"
+        printf 'post_source_class\t%s\n' "$_ir_cds_post_class"
+        printf 'post_source_fstype\t%s\n' "$_ir_cds_post_fstype"
+        printf 'post_source_class_provider\t%s\n' "$_ir_cds_post_class_provider"
+        printf 'logical_source_hex\t%s\n' "$_ir_cds_logical_hex"
+        printf 'read_source_hex\t%s\n' "$_ir_cds_read_hex"
+        printf 'effective_strength\tWEAK\n'
+        printf 'change_reason\t%s\n' "$_ir_cds_change_reason"
+        printf 'pre_provider\t%s\n' "$_ir_cds_pre_provider"
+        printf 'pre_strength\t%s\n' "$_ir_cds_pre_strength"
+        printf 'post_provider\t%s\n' "$_ir_cds_post_provider"
+        printf 'post_strength\t%s\n' "$_ir_cds_post_strength"
+        printf 'pre_identity\t%s\n' "$_ir_cds_pre"
+        printf 'post_identity\t%s\n' "$_ir_cds_post"
+    } > "${_ir_cds_destination}.identity.tsv" || return 1
+    IR_LAST_CAPTURE_IDENTITY_SIDECAR_REF="${_ir_cds_destination#"$IR_ROOT"/}.identity.tsv"
+    ir_record_output "$IR_LAST_CAPTURE_IDENTITY_SIDECAR_REF" || return 1
+    [ "$_ir_cds_state" != CHANGED_DURING_READ ] || \
+        return "$IR_CAPTURE_RC_CHANGED_DURING_READ"
+    return "$IR_CAPTURE_RC_WEAK_IDENTITY"
 }
 
 ir_capture_identity_sidecar() {
@@ -608,6 +768,10 @@ ir_capture_identity_after_read() {
     _ir_ciar_destination=$2
     _ir_ciar_pre=$3
     _ir_ciar_post=$(ir_file_identity "$_ir_ciar_source" 2>/dev/null) || _ir_ciar_post=UNAVAILABLE
+    if [ "$IR_LAST_CAPTURE_SOURCE_CLASS" = DYNAMIC_PSEUDO ]; then
+        ir_capture_dynamic_identity_sidecar "$_ir_ciar_destination" "$_ir_ciar_pre" "$_ir_ciar_post"
+        return $?
+    fi
     ir_capture_identity_sidecar "$_ir_ciar_destination" "$_ir_ciar_pre" "$_ir_ciar_post"
 }
 
@@ -616,6 +780,8 @@ ir_capture_small_file() {
     _ir_csf_destination=$2
     _ir_csf_max_bytes=$3
     ir_capture_identity_reset
+    ir_capture_source_plan "$_ir_csf_source" || return 1
+    _ir_csf_source=$IR_LAST_CAPTURE_READ_SOURCE
     [ -e "$_ir_csf_source" ] || return 4
     if [ -L "$_ir_csf_source" ]; then
         IR_LAST_CAPTURE_IDENTITY_STATE=NOT_APPLICABLE_SYMLINK
@@ -624,9 +790,9 @@ ir_capture_small_file() {
         return 0
     fi
     [ -f "$_ir_csf_source" ] || return 4
-    _ir_csf_identity=$(ir_file_identity "$_ir_csf_source" 2>/dev/null) || return 1
-    ir_identity_decode "$_ir_csf_identity" || return 1
-    _ir_csf_size=$IR_IDENTITY_SIZE
+    ir_capture_pre_identity "$_ir_csf_source" || return 1
+    _ir_csf_identity=$IR_CAPTURE_PRE_IDENTITY
+    _ir_csf_size=$IR_CAPTURE_PRE_SIZE
     if ir_is_uint "$_ir_csf_size" && [ "$_ir_csf_size" -gt "$_ir_csf_max_bytes" ]; then
         IR_LAST_CAPTURE_IDENTITY_STATE=PRE_READ_ONLY
         printf '%s\n' "$_ir_csf_identity" > "${_ir_csf_destination}.oversize_identity.raw"
@@ -672,6 +838,8 @@ ir_capture_bounded_file() {
     _ir_cbf_destination=$2
     _ir_cbf_max_bytes=$3
     ir_capture_identity_reset
+    ir_capture_source_plan "$_ir_cbf_source" || return 1
+    _ir_cbf_source=$IR_LAST_CAPTURE_READ_SOURCE
     [ -e "$_ir_cbf_source" ] || return 4
     if [ -L "$_ir_cbf_source" ]; then
         IR_LAST_CAPTURE_IDENTITY_STATE=NOT_APPLICABLE_SYMLINK
@@ -680,9 +848,9 @@ ir_capture_bounded_file() {
         return 0
     fi
     [ -f "$_ir_cbf_source" ] || return 4
-    _ir_cbf_identity=$(ir_file_identity "$_ir_cbf_source" 2>/dev/null) || return 1
-    ir_identity_decode "$_ir_cbf_identity" || return 1
-    _ir_cbf_size=$IR_IDENTITY_SIZE
+    ir_capture_pre_identity "$_ir_cbf_source" || return 1
+    _ir_cbf_identity=$IR_CAPTURE_PRE_IDENTITY
+    _ir_cbf_size=$IR_CAPTURE_PRE_SIZE
     if ! ir_is_uint "$_ir_cbf_size" || [ "$_ir_cbf_size" -le "$_ir_cbf_max_bytes" ]; then
         _ir_cbf_stage="${_ir_cbf_destination}.copy.$$"
         _ir_cbf_stderr="${_ir_cbf_stage}.stderr.raw"

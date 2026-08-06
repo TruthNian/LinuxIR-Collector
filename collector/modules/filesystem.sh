@@ -379,7 +379,7 @@ ir_filesystem_read_mountinfo() {
 
 ir_filesystem_capture_mountinfo_raw() {
     _ir_fmi_ref=01_raw/filesystem/proc_self_mountinfo.raw
-    if ir_copy_raw /proc/self/mountinfo "$IR_ROOT/$_ir_fmi_ref"; then
+    if ir_copy_raw "/proc/$$/mountinfo" "$IR_ROOT/$_ir_fmi_ref"; then
         ir_record_output "$_ir_fmi_ref"
         return 0
     fi
@@ -492,7 +492,7 @@ module_filesystem_roots() {
     _ir_root_inventory=0
     _ir_mount_omitted=0
 
-    if [ -r /proc/self/mountinfo ]; then
+    if [ -r "/proc/$$/mountinfo" ]; then
         ir_filesystem_capture_mountinfo_raw || _ir_root_fail=$((_ir_root_fail + 1))
         while IFS= read -r _ir_mount_line || [ -n "$_ir_mount_line" ]
         do
@@ -517,7 +517,7 @@ module_filesystem_roots() {
                 _ir_mount_omitted=$((_ir_mount_omitted + 1))
                 break
             }
-        done < /proc/self/mountinfo
+        done < "/proc/$$/mountinfo"
     fi
 
     if [ "$_ir_root_index" -eq 0 ] && [ -d / ]; then

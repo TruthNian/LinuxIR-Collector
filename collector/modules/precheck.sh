@@ -61,6 +61,10 @@ ir_record_supplied_component() {
 }
 
 module_precheck_identity() {
+    # Evidence labelled as the collector process must name the action worker
+    # explicitly.  Passing /proc/self to dd/cp would capture the helper
+    # process instead of the collector shell.
+    _ir_precheck_proc_root="/proc/$$"
     _ir_uid=UNKNOWN
     if command -v id >/dev/null 2>&1; then
         _ir_uid=$(id -u 2>/dev/null) || _ir_uid=UNKNOWN
@@ -68,9 +72,9 @@ module_precheck_identity() {
         ir_record_output 01_raw/kernel/precheck_id.raw
     fi
 
-    ir_safe_copy_if_readable /proc/self/status "$IR_ROOT/01_raw/kernel/collector_self_status.raw" || :
-    ir_safe_copy_if_readable /proc/self/cgroup "$IR_ROOT/01_raw/kernel/collector_self_cgroup.raw" || :
-    ir_safe_copy_if_readable /proc/self/mountinfo "$IR_ROOT/01_raw/kernel/collector_mountinfo.raw" || :
+    ir_safe_copy_if_readable "$_ir_precheck_proc_root/status" "$IR_ROOT/01_raw/kernel/collector_self_status.raw" || :
+    ir_safe_copy_if_readable "$_ir_precheck_proc_root/cgroup" "$IR_ROOT/01_raw/kernel/collector_self_cgroup.raw" || :
+    ir_safe_copy_if_readable "$_ir_precheck_proc_root/mountinfo" "$IR_ROOT/01_raw/kernel/collector_mountinfo.raw" || :
     ir_safe_copy_if_readable /proc/uptime "$IR_ROOT/01_raw/kernel/proc_uptime.raw" || :
     ir_safe_copy_if_readable /proc/sys/kernel/random/boot_id "$IR_ROOT/01_raw/kernel/boot_id.raw" || :
     ir_safe_copy_if_readable /etc/os-release "$IR_ROOT/01_raw/kernel/os_release.raw" || :
