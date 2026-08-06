@@ -7,8 +7,8 @@
   "analyzer_api": "15.3",
   "collector": {
     "path": "collect_linux_ir_universal_0.1.3-dev.1.sh",
-    "sha256": "151c826b746b9a7062361ea07bc9e2473bd52781f102e043dcbe1cc127b81304",
-    "bytes": 458551,
+    "sha256": "0eb2b84a6e5aae31cea5fcf62f7e596e7c59ef68a7212bbfadc26c2af6f32c3f",
+    "bytes": 459193,
     "source_order": [
       {
         "path": "collector/core/common.sh",
@@ -56,7 +56,7 @@
       },
       {
         "path": "collector/modules/accounts.sh",
-        "bytes": 12787
+        "bytes": 13429
       },
       {
         "path": "collector/modules/persistence.sh",

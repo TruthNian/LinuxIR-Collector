@@ -185,6 +185,18 @@ module_home_coverage() {
             _ir_home_deep=0
             _ir_reason=INACTIVE_SERVICE_ACCOUNT
         fi
+        # An active service UID does not turn a procfs/sysfs placeholder into
+        # a meaningful home directory.  Keep its explicit anchors accounted
+        # for, but never recursively walk a dynamic kernel pseudo-filesystem
+        # as user-controlled storage.
+        if [ "$_ir_home_deep" -eq 1 ] && \
+           command -v ir_capture_source_classify >/dev/null 2>&1; then
+            ir_capture_source_classify "$_ir_home" || :
+            if [ "${IR_CAPTURE_CLASSIFY_CLASS:-UNKNOWN}" = DYNAMIC_PSEUDO ]; then
+                _ir_home_deep=0
+                _ir_reason="${_ir_reason}_DYNAMIC_PSEUDO_HOME"
+            fi
+        fi
         case "$_ir_home_seen" in *"|$_ir_home_hex|"*) continue ;; esac
         _ir_home_seen="${_ir_home_seen}${_ir_home_hex}|"
         if [ "$_ir_home_deep" -eq 1 ]; then

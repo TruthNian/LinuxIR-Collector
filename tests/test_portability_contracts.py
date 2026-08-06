@@ -509,6 +509,12 @@ case $IR_LOG_CAPTURE_IDENTITY in *:WEAK:NONE) ;; *) exit 1 ;; esac
                 "Name:\tfixture\nUid:\t123\t123\t123\t123\nGid:\t123\t123\t123\t123\n",
                 encoding="ascii",
             )
+            pseudo_status_dir = fake_proc / "4343"
+            pseudo_status_dir.mkdir(parents=True)
+            (pseudo_status_dir / "status").write_text(
+                "Name:\tpseudo\nUid:\t125\t125\t125\t125\nGid:\t125\t125\t125\t125\n",
+                encoding="ascii",
+            )
             root_home = temp / "root-home"
             active_home = temp / "service-active"
             inactive_home = temp / "service-inactive"
@@ -519,7 +525,8 @@ case $IR_LOG_CAPTURE_IDENTITY in *:WEAK:NONE) ;; *) exit 1 ;; esac
             passwd = temp / "passwd"
             passwd.write_text(
                 f"active:x:123:123:active service:{active_home}:/sbin/nologin\n"
-                f"inactive:x:124:124:inactive service:{inactive_home}:/sbin/nologin\n",
+                f"inactive:x:124:124:inactive service:{inactive_home}:/sbin/nologin\n"
+                "pseudo:x:125:125:pseudo service:/proc:/sbin/nologin\n",
                 encoding="ascii",
             )
             script = f'''\
@@ -542,6 +549,12 @@ IR_CAPTURE_LOG="$IR_ROOT/99_diagnostics/capture_sources.raw"
 ir_record_output() {{ :; }}
 ir_now_epoch() {{ printf '1\n'; }}
 ir_set_action_status() {{ IR_ACTION_STATUS=$1; IR_ACTION_DETAIL=$2; }}
+ir_capture_source_classify() {{
+    case $1 in
+        /proc) IR_CAPTURE_CLASSIFY_CLASS=DYNAMIC_PSEUDO ;;
+        *) IR_CAPTURE_CLASSIFY_CLASS=STRICT_REGULAR ;;
+    esac
+}}
 ir_capture_bounded_file() {{
     src=$1
     dst=$2
@@ -563,6 +576,8 @@ grep -qx '123' "$IR_ROOT/99_diagnostics/active_uids.raw"
 awk -F '\t' '$1 == "active" && $2 == "123" && $5 == "SELECTED_DEEP" && $6 == "ACTIVE_UID" {{found=1}} END {{exit !found}}' \
     "$IR_ROOT/99_diagnostics/home_scope_decisions.tsv"
 awk -F '\t' '$1 == "inactive" && $2 == "124" && $5 == "ANCHORS_ONLY" && $6 == "INACTIVE_SERVICE_ACCOUNT" {{found=1}} END {{exit !found}}' \
+    "$IR_ROOT/99_diagnostics/home_scope_decisions.tsv"
+awk -F '\t' '$1 == "pseudo" && $2 == "125" && $5 == "ANCHORS_ONLY" && $6 == "ACTIVE_UID_DYNAMIC_PSEUDO_HOME" {{found=1}} END {{exit !found}}' \
     "$IR_ROOT/99_diagnostics/home_scope_decisions.tsv"
 grep -Fxq "{active_home}/.ash_history" "$IR_CAPTURE_LOG"
 grep -Fxq "{inactive_home}/.ash_history" "$IR_CAPTURE_LOG"
