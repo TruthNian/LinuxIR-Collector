@@ -1,6 +1,10 @@
 from __future__ import annotations
 
 import os
+import hashlib
+import json
+import shlex
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -12,6 +16,48 @@ ROOT = Path(__file__).resolve().parents[1]
 
 @unittest.skipUnless(os.name == "posix", "requires POSIX shell tools")
 class FilesystemCandidateDiscoveryTests(unittest.TestCase):
+    def _write_prior_package(self, root: Path) -> Path:
+        package = root / "renamed evidence"
+        for relative in (
+            "00_case",
+            "99_diagnostics",
+            "analyzer_requirements",
+            "03_samples/sha256",
+        ):
+            (package / relative).mkdir(parents=True, exist_ok=True)
+        (package / "README.txt").write_text("Linux IR evidence package\n", encoding="ascii")
+        schema = {"schema_id": "linux-ir-evidence", "release_id": "linux-ir-test", "schema_version": "15.3"}
+        for relative in (
+            "00_case/schema_manifest.json",
+            "00_case/evidence_integrity_state.json",
+            "analyzer_requirements/required_release.json",
+        ):
+            (package / relative).write_text(json.dumps(schema, indent=2) + "\n", encoding="ascii")
+        (package / "99_diagnostics/self_image.tsv").write_text(
+            "state\tPINNED\n"
+            "destination_ref\t99_diagnostics/collector_self_pinned.sh\n",
+            encoding="ascii",
+        )
+        pinned = package / "99_diagnostics/collector_self_pinned.sh"
+        pinned.write_bytes(b"#!/bin/sh\nexit 0\n")
+        sample = package / "03_samples/sha256/prior.bin"
+        sample.write_bytes(b"\x7fELFprior-sample\n")
+        package.chmod(0o700)
+        pinned.chmod(0o700)
+        sample.chmod(0o700)
+        pinned_hash = hashlib.sha256(pinned.read_bytes()).hexdigest()
+        (package / "00_case/collector_identity.tsv").write_text(
+            "collector_pid\tcollector_ppid\tcollector_path_hex\tcollector_sha256\n"
+            f"1\t0\t00\t{pinned_hash}\n",
+            encoding="ascii",
+        )
+        entries = []
+        for path in sorted(item for item in package.rglob("*") if item.is_file()):
+            relative = "./" + path.relative_to(package).as_posix()
+            entries.append(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {relative}\n")
+        (package / "SHA256SUMS").write_text("".join(entries), encoding="ascii")
+        return package
+
     def test_mount_roles_cover_root_transient_and_virtual_filesystems(self) -> None:
         script = f'''\
 set -eu
@@ -125,6 +171,64 @@ done
                 ["/bin/sh", "-c", script], text=True, capture_output=True, timeout=15, check=False
             )
         self.assertEqual(result.returncode, 0, result.stderr + "\n" + result.stdout)
+
+    def test_manifest_verified_prior_package_is_suppressed_but_extra_package_is_scanned(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            transient = base / "transient"
+            transient.mkdir()
+            package = self._write_prior_package(transient)
+            fake = transient / "fake evidence"
+            shutil.copytree(package, fake)
+            (fake / "extra.bin").write_bytes(b"extra\n")
+            real = transient / "real.sh"
+            real.write_bytes(b"#!/bin/sh\nexit 0\n")
+            real.chmod(0o700)
+            ir_root = base / "case"
+            script = f'''\
+set -eu
+. {shlex.quote(str(ROOT / "collector/core/common.sh"))}
+. {shlex.quote(str(ROOT / "collector/core/budget.sh"))}
+. {shlex.quote(str(ROOT / "collector/modules/filesystem.sh"))}
+IR_ROOT={shlex.quote(str(ir_root))}
+IR_CURRENT_ACTION_DIR="$IR_ROOT/action"
+mkdir -p "$IR_CURRENT_ACTION_DIR" "$IR_ROOT/01_raw/filesystem/candidate_locators" "$IR_ROOT/99_diagnostics"
+: > "$IR_CURRENT_ACTION_DIR/artifact_refs.txt"
+IR_FS_CANDIDATE_TIMEOUT=10
+IR_FS_CANDIDATE_BYTES=10485760
+IR_FS_CANDIDATE_COUNT_PER_ROOT=64
+ACTION_TIMEOUT_SEC=10
+IR_ACTION_DEADLINE_MONO_SEC=$(( $(ir_monotonic_sec) + 10 ))
+IR_GLOBAL_DEADLINE_MONO_SEC=$(( $(ir_monotonic_sec) + 10 ))
+_ir_fs_candidate_helper="$IR_ROOT/99_diagnostics/filesystem_candidate_helper.sh"
+ir_write_filesystem_candidate_helper "$_ir_fs_candidate_helper"
+_ir_fs_candidate_index="$IR_ROOT/01_raw/filesystem/file_candidates.tsv"
+printf 'candidate_id\troot_id\towner_id\treason\tpriority\tpath_hex\tlocator_raw_ref\trequested_level\n' > "$_ir_fs_candidate_index"
+ir_filesystem_discover_candidates fs_prior TRANSIENT {shlex.quote(str(transient))}
+'''
+            result = subprocess.run(
+                ["/bin/sh", "-c", script], text=True, capture_output=True, timeout=30, check=False
+            )
+            self.assertEqual(result.returncode, 0, result.stderr + "\n" + result.stdout)
+            locators = [path.read_text(encoding="utf-8") for path in (ir_root / "01_raw/filesystem/candidate_locators").glob("*.path.raw")]
+            self.assertIn(str(real), locators)
+            self.assertNotIn(str(package / "03_samples/sha256/prior.bin"), locators)
+            state = (ir_root / "99_diagnostics/fs_prior_candidate_state.raw").read_text(encoding="ascii").split()
+            self.assertGreater(int(state[2]), 0)
+            roots = (ir_root / "99_diagnostics/prior_evidence_roots.tsv").read_text(encoding="utf-8")
+            self.assertIn("\tVERIFIED\t", roots)
+
+            script_fake = script.replace("fs_prior", "fs_fake").replace(
+                shlex.quote(str(transient)), shlex.quote(str(transient))
+            )
+            result = subprocess.run(
+                ["/bin/sh", "-c", script_fake], text=True, capture_output=True, timeout=30, check=False
+            )
+            self.assertEqual(result.returncode, 0, result.stderr + "\n" + result.stdout)
+            locators = [path.read_text(encoding="utf-8") for path in (ir_root / "01_raw/filesystem/candidate_locators").glob("*.path.raw")]
+            self.assertIn(str(fake / "03_samples/sha256/prior.bin"), locators)
+            roots = (ir_root / "99_diagnostics/prior_evidence_roots.tsv").read_text(encoding="utf-8")
+            self.assertIn("\tREJECTED\t", roots)
 
 
 if __name__ == "__main__":

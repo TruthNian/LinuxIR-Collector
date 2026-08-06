@@ -23,6 +23,8 @@ Development baseline for portable, acquisition-first Linux incident response.
 - Fixed the public per-root timeout so it reaches both home and filesystem metadata walks.
 - Deprecated `--no-host-advisory` as a non-reducing compatibility flag; it can no longer hide actual advisory state or suppress evidence acquisition.
 - Normalized CRLF IOC lists for matching while retaining the operator-supplied file byte-for-byte.
+- Prevented repeat collections from recursively re-preserving complete prior LinuxIR evidence packages: a directory-independent control-plane, manifest, file-set, owner and identity check records verified derived roots and fails open for forged or changed packages.
+- Batched filesystem candidate helper arguments to reduce process-launch overhead on large transient trees while preserving NUL-safe path handling and per-root quotas.
 - Validated on openEuler 22.03 and Buildroot 2019.02 / BusyBox 1.29.3.
 
 ## 0.1.2 - 2026-08-05

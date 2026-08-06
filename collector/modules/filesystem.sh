@@ -96,32 +96,218 @@ candidate_dir=$5
 candidate_index=$6
 root_state=$7
 max_count=$8
-shift 8
+provenance_roots=$9
+provenance_locator_dir=${10}
+provenance_state=${11}
+provenance_runtime_dir=${12}
+scan_root=${13}
+ir_root=${14}
+shift 14
 source_path=$1
-[ "${IR_COLLECTOR_SOURCE_PATH-}" != "$source_path" ] || exit 0
-[ "${IR_SELF_PATH-}" != "$source_path" ] || exit 0
-if [ "$reason" = TRANSIENT_CONTENT_PROBE ]; then
-    command -v dd >/dev/null 2>&1 || exit 0
-    command -v od >/dev/null 2>&1 || exit 0
-    header_hex=$(dd if="$source_path" bs=4 count=1 2>/dev/null | od -An -v -tx1 2>/dev/null | tr -d ' \n') || exit 0
+
+# A previous LinuxIR output is derived evidence.  It may be ignored only when
+# its control plane and complete manifest are internally consistent; otherwise
+# the normal candidate path below is used (fail-open).
+fch_hex() {
+    command -v od >/dev/null 2>&1 || return 1
+    printf '%s' "$1" | od -An -v -tx1 2>/dev/null | tr -d ' \n'
+}
+fch_json() {
+    command -v sed >/dev/null 2>&1 || return 127
+    sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" "$2" 2>/dev/null | sed -n '1p'
+}
+fch_manifest_digest() {
+    fch_manifest_value=''
+    while IFS=' ' read -r fch_hash fch_path fch_extra || [ -n "${fch_hash-}${fch_path-}" ]; do
+        [ "$fch_path" = "$2" ] || continue
+        fch_manifest_value=$fch_hash
+        break
+    done < "$1"
+    case $fch_manifest_value in
+        ''|*[!0123456789abcdefABCDEF]*) return 1 ;;
+    esac
+    [ "${#fch_manifest_value}" -eq 64 ] || return 1
+    printf '%s\n' "$fch_manifest_value" | tr 'A-F' 'a-f'
+}
+fch_root_identity() {
+    stat -Lc '%d:%i:%s:%Y:%f:%u' -- "$1" 2>/dev/null || stat -L -c '%d:%i:%s:%Y:%f:%u' "$1" 2>/dev/null
+}
+fch_validate_package() {
+    fch_pkg=$1
+    fch_reason=UNVERIFIED_STRUCTURE
+    fch_pre=$(fch_root_identity "$fch_pkg" 2>/dev/null) || { fch_reason=ROOT_IDENTITY_UNAVAILABLE; return 1; }
+    fch_euid=$(id -u 2>/dev/null) || { fch_reason=EUID_UNAVAILABLE; return 127; }
+    fch_owner=${fch_pre##*:}
+    case $fch_owner in ''|*[!0-9]*) fch_reason=ROOT_OWNER_UNAVAILABLE; return 1 ;; esac
+    [ "$fch_owner" = "$fch_euid" ] || { fch_reason=ROOT_OWNER_MISMATCH; return 1; }
+    [ -d "$fch_pkg" ] && [ ! -L "$fch_pkg" ] || { fch_reason=ROOT_NOT_DIRECTORY; return 1; }
+    for fch_marker in README.txt SHA256SUMS 00_case/schema_manifest.json 00_case/collector_identity.tsv 00_case/evidence_integrity_state.json analyzer_requirements/required_release.json 99_diagnostics/self_image.tsv 99_diagnostics/collector_self_pinned.sh; do
+        [ -f "$fch_pkg/$fch_marker" ] && [ ! -L "$fch_pkg/$fch_marker" ] && [ -r "$fch_pkg/$fch_marker" ] || { fch_reason=MISSING_CONTROL_FILE; return 1; }
+    done
+    command -v sha256sum >/dev/null 2>&1 || { fch_reason=SHA256SUM_UNAVAILABLE; return 127; }
+    command -v awk >/dev/null 2>&1 || { fch_reason=AWK_UNAVAILABLE; return 127; }
+    (find "$fch_pkg" -maxdepth 0 -perm -0022 -print -quit 2>/dev/null | grep -q .) && { fch_reason=ROOT_DAC_WEAK; return 1; }
+    [ "$(sed -n '1p' "$fch_pkg/README.txt" 2>/dev/null)" = 'Linux IR evidence package' ] || { fch_reason=README_MISMATCH; return 1; }
+    [ "$(fch_json schema_id "$fch_pkg/00_case/schema_manifest.json")" = linux-ir-evidence ] || { fch_reason=SCHEMA_ID_MISMATCH; return 1; }
+    fch_release=$(fch_json release_id "$fch_pkg/00_case/schema_manifest.json")
+    fch_schema=$(fch_json schema_version "$fch_pkg/00_case/schema_manifest.json")
+    [ -n "$fch_release" ] && [ "$fch_release" = "$(fch_json release_id "$fch_pkg/analyzer_requirements/required_release.json")" ] && [ "$fch_release" = "$(fch_json release_id "$fch_pkg/00_case/evidence_integrity_state.json")" ] || { fch_reason=RELEASE_MISMATCH; return 1; }
+    [ -n "$fch_schema" ] && [ "$fch_schema" = "$(fch_json schema_version "$fch_pkg/analyzer_requirements/required_release.json")" ] && [ "$fch_schema" = "$(fch_json schema_version "$fch_pkg/00_case/evidence_integrity_state.json")" ] || { fch_reason=SCHEMA_VERSION_MISMATCH; return 1; }
+    fch_tab=$(printf '\t')
+    grep -F -x "state${fch_tab}PINNED" "$fch_pkg/99_diagnostics/self_image.tsv" >/dev/null 2>&1 || { fch_reason=SELF_IMAGE_NOT_PINNED; return 1; }
+    grep -F -x "destination_ref${fch_tab}99_diagnostics/collector_self_pinned.sh" "$fch_pkg/99_diagnostics/self_image.tsv" >/dev/null 2>&1 || { fch_reason=SELF_IMAGE_TARGET_MISMATCH; return 1; }
+    exec 3< "$fch_pkg/00_case/collector_identity.tsv" || { fch_reason=IDENTITY_UNREADABLE; return 1; }
+    IFS= read -r fch_header <&3 || { exec 3<&-; fch_reason=IDENTITY_HEADER_MISSING; return 1; }
+    IFS="$fch_tab" read -r fch_pid fch_ppid fch_path fch_collector fch_extra <&3 || { exec 3<&-; fch_reason=IDENTITY_ROW_MISSING; return 1; }
+    exec 3<&-
+    [ "$fch_header" = "collector_pid${fch_tab}collector_ppid${fch_tab}collector_path_hex${fch_tab}collector_sha256" ] || { fch_reason=IDENTITY_HEADER_INVALID; return 1; }
+    case $fch_collector in ''|*[!0123456789abcdefABCDEF]*) fch_reason=IDENTITY_HASH_INVALID; return 1 ;; esac
+    [ "${#fch_collector}" -eq 64 ] || { fch_reason=IDENTITY_HASH_INVALID; return 1; }
+    [ "$(fch_manifest_digest "$fch_pkg/SHA256SUMS" './99_diagnostics/collector_self_pinned.sh')" = "$(printf '%s' "$fch_collector" | tr 'A-F' 'a-f')" ] || { fch_reason=PINNED_IMAGE_NOT_MANIFESTED; return 1; }
+    fch_manifest_count=$(awk 'NF != 2 || length($1) != 64 || $1 ~ /[^0-9a-fA-F]/ || $2 !~ /^\.\// || $2 ~ /(^|\/)\.\.(\/|$)/ || $2 ~ /\/\// || $2 ~ /[^A-Za-z0-9_.\/-]/ || seen[$2]++ { bad=1; next } { count++ } END { if (bad || count < 1) exit 1; print count }' "$fch_pkg/SHA256SUMS" 2>/dev/null) || { fch_reason=MANIFEST_FORMAT_INVALID; return 1; }
+    fch_count_file="$provenance_runtime_dir/count.$$"
+    fch_special_file="$provenance_runtime_dir/special.$$"
+    (cd "$fch_pkg" && find . -type f ! -path './SHA256SUMS' -exec sh -c 'for fch_item do printf x; done' sh {} +) > "$fch_count_file" 2>/dev/null || { rm -f -- "$fch_count_file" "$fch_special_file" 2>/dev/null || :; fch_reason=FILE_INVENTORY_FAILED; return 1; }
+    (cd "$fch_pkg" && find . ! -type d ! -type f -print -quit) > "$fch_special_file" 2>/dev/null || { rm -f -- "$fch_count_file" "$fch_special_file" 2>/dev/null || :; fch_reason=SPECIAL_ENTRY_PRESENT; return 1; }
+    fch_actual_count=$(wc -c < "$fch_count_file" 2>/dev/null | tr -d '[:space:]') || fch_actual_count=0
+    [ -n "$fch_actual_count" ] || fch_actual_count=0
+    [ ! -s "$fch_special_file" ] 2>/dev/null || { rm -f -- "$fch_count_file" "$fch_special_file" 2>/dev/null || :; fch_reason=SPECIAL_ENTRY_PRESENT; return 1; }
+    rm -f -- "$fch_count_file" "$fch_special_file" 2>/dev/null || :
+    [ "$fch_actual_count" = "$fch_manifest_count" ] || { fch_reason=MANIFEST_FILE_SET_MISMATCH; return 1; }
+    (cd "$fch_pkg" && sha256sum -c SHA256SUMS >/dev/null 2>&1) || { fch_reason=MANIFEST_CONTENT_MISMATCH; return 1; }
+    fch_post=$(fch_root_identity "$fch_pkg" 2>/dev/null) || { fch_reason=ROOT_IDENTITY_UNAVAILABLE_POST; return 1; }
+    [ "$fch_pre" = "$fch_post" ] || { fch_reason=ROOT_CHANGED_DURING_VALIDATION; return 1; }
+    FCH_PACKAGE_PRE=$fch_pre
+    FCH_PACKAGE_POST=$fch_post
+    FCH_PACKAGE_RELEASE=$fch_release
+    FCH_PACKAGE_SCHEMA=$fch_schema
+    FCH_PACKAGE_COLLECTOR=$(printf '%s' "$fch_collector" | tr 'A-F' 'a-f')
+    FCH_PACKAGE_REASON=CONTROL_PLANE_AND_MANIFEST_VERIFIED
+    return 0
+}
+fch_cached_package() {
+    FCH_CACHED_ID=''
+    FCH_CACHED_STATUS=''
+    FCH_CACHED_HEX=''
+    FCH_CACHED_LEN=0
+    [ -r "$provenance_roots" ] || return 1
+    fch_source_hex=$1
+    [ "$fch_source_hex" != UNAVAILABLE ] || return 1
+    fch_tab=$(printf '\t')
+    while IFS="$fch_tab" read -r fch_id fch_mount fch_hex fch_locator fch_status fch_rest; do
+        [ "$fch_id" = container_id ] && continue
+        case $fch_source_hex in
+            "$fch_hex"|"$fch_hex"2f*)
+                fch_len=${#fch_hex}
+                if [ "$fch_len" -ge "$FCH_CACHED_LEN" ]; then
+                    FCH_CACHED_ID=$fch_id
+                    FCH_CACHED_STATUS=$fch_status
+                    FCH_CACHED_HEX=$fch_hex
+                    FCH_CACHED_LEN=$fch_len
+                fi
+                ;;
+        esac
+    done < "$provenance_roots"
+    [ -n "$FCH_CACHED_ID" ]
+}
+fch_register_package() {
+    fch_pkg=$1
+    fch_status=$2
+    fch_reason=$3
+    fch_hex=$(fch_hex "$fch_pkg" 2>/dev/null) || return 1
+    [ -n "$fch_hex" ] || return 1
+    fch_next=0
+    [ -r "$provenance_state" ] && IFS=' ' read -r fch_next < "$provenance_state" || :
+    case $fch_next in ''|*[!0-9]*) fch_next=0 ;; esac
+    fch_next=$((fch_next + 1))
+    fch_id=$(printf 'prior_%08d' "$fch_next")
+    fch_locator="$provenance_locator_dir/${fch_id}.path.raw"
+    printf '%s' "$fch_pkg" > "$fch_locator" 2>/dev/null || return 1
+    fch_locator_ref="01_raw/filesystem/prior_evidence_locators/${fch_id}.path.raw"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+        "$fch_id" "$root_id" "$fch_hex" "$fch_locator_ref" "$fch_status" "$fch_reason" \
+        "${FCH_PACKAGE_RELEASE-UNKNOWN}" "${FCH_PACKAGE_SCHEMA-UNKNOWN}" "${FCH_PACKAGE_COLLECTOR-UNKNOWN}" \
+        "${FCH_PACKAGE_PRE-UNKNOWN}:${FCH_PACKAGE_POST-UNKNOWN}" >> "$provenance_roots" || return 1
+    printf '%s\n' "$fch_next" > "${provenance_state}.tmp.$$" && mv -- "${provenance_state}.tmp.$$" "$provenance_state"
+}
+fch_find_package() {
+    fch_source=$1
+    fch_source_hex=$2
+    FCH_PACKAGE_STATUS=''
+    if fch_cached_package "$fch_source_hex"; then
+        FCH_PACKAGE_STATUS=$FCH_CACHED_STATUS
+        return 0
+    fi
+    fch_parent=${fch_source%/*}
+    [ -n "$fch_parent" ] || fch_parent=/
+    while :; do
+        if [ -f "$fch_parent/SHA256SUMS" ] && [ -f "$fch_parent/00_case/collector_identity.tsv" ]; then
+            FCH_PACKAGE_PRE=UNKNOWN
+            FCH_PACKAGE_POST=UNKNOWN
+            FCH_PACKAGE_RELEASE=UNKNOWN
+            FCH_PACKAGE_SCHEMA=UNKNOWN
+            FCH_PACKAGE_COLLECTOR=UNKNOWN
+            if fch_validate_package "$fch_parent"; then
+                fch_register_package "$fch_parent" VERIFIED "$FCH_PACKAGE_REASON" || :
+                FCH_PACKAGE_STATUS=VERIFIED
+                return 0
+            else
+                fch_register_package "$fch_parent" REJECTED "${fch_reason-UNVERIFIED_STRUCTURE}" || :
+            fi
+        fi
+        { [ "$fch_parent" = "$scan_root" ] || [ "$fch_parent" = / ]; } && break
+        fch_next=${fch_parent%/*}
+        [ -n "$fch_next" ] || fch_next=/
+        [ "$fch_next" != "$fch_parent" ] || break
+        fch_parent=$fch_next
+    done
+    return 1
+}
+fch_process() {
+ source_path=$1
+ [ "${IR_COLLECTOR_SOURCE_PATH-}" != "$source_path" ] || return 0
+ [ "${IR_SELF_PATH-}" != "$source_path" ] || return 0
+ fch_current_reason=$reason
+ fch_current_priority=$priority
+ source_hex=UNAVAILABLE
+ source_hex=$(fch_hex "$source_path" 2>/dev/null) || source_hex=UNAVAILABLE
+ if [ "$source_hex" != UNAVAILABLE ] && fch_find_package "$source_path" "$source_hex" && [ "$FCH_PACKAGE_STATUS" = VERIFIED ]; then
+     count=0
+     omitted=0
+     suppressed=0
+     [ -r "$root_state" ] && IFS=' ' read -r count omitted suppressed < "$root_state" || :
+     case $count in ''|*[!0-9]*) count=0 ;; esac
+     case $omitted in ''|*[!0-9]*) omitted=0 ;; esac
+     case $suppressed in ''|*[!0-9]*) suppressed=0 ;; esac
+     suppressed=$((suppressed + 1))
+     tmp="${root_state}.tmp.$$"
+     printf '%s %s %s\n' "$count" "$omitted" "$suppressed" > "$tmp" && mv -- "$tmp" "$root_state"
+     return 0
+ fi
+if [ "$fch_current_reason" = TRANSIENT_CONTENT_PROBE ]; then
+    command -v dd >/dev/null 2>&1 || return 0
+    command -v od >/dev/null 2>&1 || return 0
+    header_hex=$(dd if="$source_path" bs=4 count=1 2>/dev/null | od -An -v -tx1 2>/dev/null | tr -d ' \n') || return 0
     case $header_hex in
-        7f454c46*) reason=ELF_IN_TRANSIENT_STORAGE; priority=10 ;;
-        2321*) reason=SCRIPT_IN_TRANSIENT_STORAGE; priority=20 ;;
-        *) exit 0 ;;
+        7f454c46*) fch_current_reason=ELF_IN_TRANSIENT_STORAGE; fch_current_priority=10 ;;
+        2321*) fch_current_reason=SCRIPT_IN_TRANSIENT_STORAGE; fch_current_priority=20 ;;
+        *) return 0 ;;
     esac
 fi
 count=0
 omitted=0
+suppressed=0
 if [ -r "$root_state" ]; then
-    IFS=' ' read -r count omitted < "$root_state" || :
+    IFS=' ' read -r count omitted suppressed < "$root_state" || :
 fi
 case $count in ''|*[!0-9]*) count=0 ;; esac
 case $omitted in ''|*[!0-9]*) omitted=0 ;; esac
+case $suppressed in ''|*[!0-9]*) suppressed=0 ;; esac
 if [ "$count" -ge "$max_count" ]; then
     omitted=$((omitted + 1))
     tmp="${root_state}.tmp.$$"
-    printf '%s %s\n' "$count" "$omitted" > "$tmp" && mv -- "$tmp" "$root_state"
-    exit 0
+    printf '%s %s %s\n' "$count" "$omitted" "$suppressed" > "$tmp" && mv -- "$tmp" "$root_state"
+    return 0
 fi
 count=$((count + 1))
 candidate_id=$(printf '%s_candidate_%08d' "$root_id" "$count")
@@ -129,20 +315,23 @@ locator="$candidate_dir/${candidate_id}.path.raw"
 if ! printf '%s' "$source_path" > "$locator" 2>/dev/null; then
     omitted=$((omitted + 1))
     tmp="${root_state}.tmp.$$"
-    printf '%s %s\n' "$count" "$omitted" > "$tmp" && mv -- "$tmp" "$root_state"
-    exit 1
+    printf '%s %s %s\n' "$count" "$omitted" "$suppressed" > "$tmp" && mv -- "$tmp" "$root_state"
+    return 1
 fi
-path_hex=UNAVAILABLE
-if command -v od >/dev/null 2>&1; then
-    path_hex=$(printf '%s' "$source_path" | od -An -v -tx1 2>/dev/null | tr -d ' \n') || path_hex=UNAVAILABLE
-fi
+path_hex=$source_hex
 locator_ref="01_raw/filesystem/candidate_locators/${candidate_id}.path.raw"
 printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-    "$candidate_id" "$root_id" HOST_FILESYSTEM "$reason" "$priority" \
+    "$candidate_id" "$root_id" HOST_FILESYSTEM "$fch_current_reason" "$fch_current_priority" \
     "$path_hex" "$locator_ref" "$requested_level" >> "$candidate_index"
 tmp="${root_state}.tmp.$$"
-printf '%s %s\n' "$count" "$omitted" > "$tmp" && mv -- "$tmp" "$root_state"
-exit 0
+printf '%s %s %s\n' "$count" "$omitted" "$suppressed" > "$tmp" && mv -- "$tmp" "$root_state"
+return 0
+}
+helper_rc=0
+for source_path do
+    fch_process "$source_path" || helper_rc=1
+done
+exit "$helper_rc"
 IR_FILESYSTEM_CANDIDATE_HELPER
     chmod 700 "$_ir_fch_path" 2>/dev/null || return 1
 }
@@ -152,14 +341,22 @@ ir_filesystem_discover_candidates() {
     _ir_fdc_class=$2
     _ir_fdc_mountpoint=$3
     _ir_fdc_recovery=${IR_PROCESS_RAW_RECOVERY_ROOT:-${IR_ROOT}.process_raw_recovery}
+    _ir_fdc_provenance_roots="$IR_ROOT/99_diagnostics/prior_evidence_roots.tsv"
+    _ir_fdc_provenance_locator_dir="$IR_ROOT/01_raw/filesystem/prior_evidence_locators"
+    _ir_fdc_provenance_state="$IR_ROOT/99_diagnostics/prior_evidence_state.raw"
+    _ir_fdc_provenance_runtime="$IR_ROOT/99_diagnostics/prior_evidence_runtime"
+    [ -r "$_ir_fdc_provenance_roots" ] || printf 'container_id\tmount_root_id\troot_path_hex\tlocator_raw_ref\tstatus\treason\trelease_id\tschema_version\tcollector_sha256\troot_identity\n' > "$_ir_fdc_provenance_roots"
+    [ -r "$_ir_fdc_provenance_state" ] || printf '0\n' > "$_ir_fdc_provenance_state"
+    mkdir -p -- "$_ir_fdc_provenance_locator_dir" "$_ir_fdc_provenance_runtime"
     _ir_fdc_state="$IR_ROOT/99_diagnostics/${_ir_fdc_root_id}_candidate_state.raw"
-    printf '0 0\n' > "$_ir_fdc_state"
+    printf '0 0 0\n' > "$_ir_fdc_state"
     _ir_fdc_out="$IR_ROOT/99_diagnostics/${_ir_fdc_root_id}_candidate_discovery.stdout.raw"
     _ir_fdc_err="$IR_ROOT/99_diagnostics/${_ir_fdc_root_id}_candidate_discovery.stderr.raw"
     IR_FS_CANDIDATE_STATUS=EMPTY_VALIDATED
     IR_FS_CANDIDATE_GAP=NONE
     IR_FS_CANDIDATE_DISCOVERED=0
     IR_FS_CANDIDATE_OMITTED=0
+    IR_FS_CANDIDATE_SUPPRESSED=0
     case $_ir_fdc_class in
         SYSTEM|LOCAL_DATA|UNKNOWN|TRANSIENT) ;;
         *)
@@ -207,8 +404,8 @@ ir_filesystem_discover_candidates() {
             fi
             ir_run_bounded_command "$IR_FS_CANDIDATE_TIMEOUT" "$IR_FS_CANDIDATE_BYTES" \
                 "$_ir_fdc_out" "$_ir_fdc_err" sh -c '
-                    root=$1; helper=$2; root_id=$3; candidate_dir=$4; index=$5; state=$6; max_count=$7; ir_root=$8; recovery=$9
-                    shift 9
+                    root=$1; helper=$2; root_id=$3; candidate_dir=$4; index=$5; state=$6; max_count=$7; ir_root=$8; recovery=$9; prov_roots=${10}; prov_locator=${11}; prov_state=${12}; prov_runtime=${13}
+                    shift 13
                     tmp=$1; vartmp=$2; shm=$3; proc=$4; sys=$5; dev=$6; run=$7; home=$8; varlib=$9
                     shift 9
                     varcache=$1
@@ -219,12 +416,12 @@ ir_filesystem_discover_candidates() {
                            -path "$recovery" -o -path "$recovery/*" \) -prune -o \
                         -type f \
                         \( -perm -0100 -o -perm -0010 -o -perm -0001 \) -print0 2>/dev/null | \
-                        xargs -0 -r -n 1 "$helper" "$root_id" EXECUTABLE_IN_TRANSIENT_STORAGE 10 FULL "$candidate_dir" "$index" "$state" "$max_count"
+                        xargs -0 -r -n 64 "$helper" "$root_id" EXECUTABLE_IN_TRANSIENT_STORAGE 10 FULL "$candidate_dir" "$index" "$state" "$max_count" "$prov_roots" "$prov_locator" "$prov_state" "$prov_runtime" "$root" "$ir_root"
                     find "$tmp" "$vartmp" "$shm" "$run" -xdev \
                         \( -path "$ir_root" -o -path "$ir_root/*" -o \
                            -path "$recovery" -o -path "$recovery/*" \) -prune -o \
                         -type f ! \( -perm -0100 -o -perm -0010 -o -perm -0001 \) -print0 2>/dev/null | \
-                        xargs -0 -r -n 1 "$helper" "$root_id" TRANSIENT_CONTENT_PROBE 20 FULL "$candidate_dir" "$index" "$state" "$max_count"
+                        xargs -0 -r -n 64 "$helper" "$root_id" TRANSIENT_CONTENT_PROBE 20 FULL "$candidate_dir" "$index" "$state" "$max_count" "$prov_roots" "$prov_locator" "$prov_state" "$prov_runtime" "$root" "$ir_root"
                     find "$root" -xdev \
                         \( -path "$ir_root" -o -path "$ir_root/*" -o \
                            -path "$recovery" -o -path "$recovery/*" -o \
@@ -239,12 +436,13 @@ ir_filesystem_discover_candidates() {
                            -path "$vartmp" -o -path "$vartmp/*" -o \
                            -path "$shm" -o -path "$shm/*" \) -prune -o \
                         -type f \( -perm -4000 -o -perm -2000 \) -print0 | \
-                        xargs -0 -r -n 1 "$helper" "$root_id" SETID_REGULAR_FILE 80 FULL "$candidate_dir" "$index" "$state" "$max_count"
+                         xargs -0 -r -n 64 "$helper" "$root_id" SETID_REGULAR_FILE 80 FULL "$candidate_dir" "$index" "$state" "$max_count" "$prov_roots" "$prov_locator" "$prov_state" "$prov_runtime" "$root" "$ir_root"
                 ' sh "$_ir_fdc_mountpoint" "$_ir_fs_candidate_helper" "$_ir_fdc_root_id" \
-                "$IR_ROOT/01_raw/filesystem/candidate_locators" "$_ir_fs_candidate_index" \
-                "$_ir_fdc_state" "$IR_FS_CANDIDATE_COUNT_PER_ROOT" "$IR_ROOT" \
-                "$_ir_fdc_recovery" \
-                "$_ir_fdc_tmp" "$_ir_fdc_vartmp" "$_ir_fdc_shm" \
+                 "$IR_ROOT/01_raw/filesystem/candidate_locators" "$_ir_fs_candidate_index" \
+                 "$_ir_fdc_state" "$IR_FS_CANDIDATE_COUNT_PER_ROOT" "$IR_ROOT" \
+                 "$_ir_fdc_recovery" "$_ir_fdc_provenance_roots" "$_ir_fdc_provenance_locator_dir" \
+                 "$_ir_fdc_provenance_state" "$_ir_fdc_provenance_runtime" \
+                 "$_ir_fdc_tmp" "$_ir_fdc_vartmp" "$_ir_fdc_shm" \
                 "$_ir_fdc_proc" "$_ir_fdc_sys" "$_ir_fdc_dev" "$_ir_fdc_run" \
                 "$_ir_fdc_home" "$_ir_fdc_varlib" "$_ir_fdc_varcache"
             _ir_fdc_rc=$?
@@ -253,47 +451,50 @@ ir_filesystem_discover_candidates() {
             _ir_fdc_scope=SHALLOW_STRUCTURAL_CANDIDATES
             ir_run_bounded_command "$IR_FS_CANDIDATE_TIMEOUT" "$IR_FS_CANDIDATE_BYTES" \
                 "$_ir_fdc_out" "$_ir_fdc_err" sh -c '
-                    root=$1; helper=$2; root_id=$3; candidate_dir=$4; index=$5; state=$6; max_count=$7; ir_root=$8; recovery=$9
+                    root=$1; helper=$2; root_id=$3; candidate_dir=$4; index=$5; state=$6; max_count=$7; ir_root=$8; recovery=$9; prov_roots=${10}; prov_locator=${11}; prov_state=${12}; prov_runtime=${13}
                     find "$root" -xdev -maxdepth 4 \
                         \( -path "$ir_root" -o -path "$ir_root/*" -o \
                            -path "$recovery" -o -path "$recovery/*" \) -prune -o \
                         -type f \( \( -perm -4000 -o -perm -2000 \) -o \
                         \( \( -perm -0100 -o -perm -0010 -o -perm -0001 \) -a -perm -0002 \) \) \
-                        -print0 | xargs -0 -r -n 1 "$helper" "$root_id" \
-                        SETID_OR_WORLD_WRITABLE_EXECUTABLE 30 FULL "$candidate_dir" "$index" "$state" "$max_count"
+                        -print0 | xargs -0 -r -n 64 "$helper" "$root_id" \
+                         SETID_OR_WORLD_WRITABLE_EXECUTABLE 30 FULL "$candidate_dir" "$index" "$state" "$max_count" "$prov_roots" "$prov_locator" "$prov_state" "$prov_runtime" "$root" "$ir_root"
                 ' sh "$_ir_fdc_mountpoint" "$_ir_fs_candidate_helper" "$_ir_fdc_root_id" \
                 "$IR_ROOT/01_raw/filesystem/candidate_locators" "$_ir_fs_candidate_index" \
-                "$_ir_fdc_state" "$IR_FS_CANDIDATE_COUNT_PER_ROOT" "$IR_ROOT" \
-                "$_ir_fdc_recovery"
+                 "$_ir_fdc_state" "$IR_FS_CANDIDATE_COUNT_PER_ROOT" "$IR_ROOT" \
+                 "$_ir_fdc_recovery" "$_ir_fdc_provenance_roots" "$_ir_fdc_provenance_locator_dir" \
+                 "$_ir_fdc_provenance_state" "$_ir_fdc_provenance_runtime"
             _ir_fdc_rc=$?
             ;;
         TRANSIENT)
             _ir_fdc_scope=TRANSIENT_STRUCTURAL_CANDIDATES
             ir_run_bounded_command "$IR_FS_CANDIDATE_TIMEOUT" "$IR_FS_CANDIDATE_BYTES" \
                 "$_ir_fdc_out" "$_ir_fdc_err" sh -c '
-                    root=$1; helper=$2; root_id=$3; candidate_dir=$4; index=$5; state=$6; max_count=$7; ir_root=$8; recovery=$9
+                    root=$1; helper=$2; root_id=$3; candidate_dir=$4; index=$5; state=$6; max_count=$7; ir_root=$8; recovery=$9; prov_roots=${10}; prov_locator=${11}; prov_state=${12}; prov_runtime=${13}
                     find "$root" -xdev \
                         \( -path "$ir_root" -o -path "$ir_root/*" -o \
                            -path "$recovery" -o -path "$recovery/*" \) -prune -o \
                         -type f \( -perm -0100 -o -perm -0010 -o -perm -0001 \) -print0 2>/dev/null | \
-                        xargs -0 -r -n 1 "$helper" "$root_id" EXECUTABLE_IN_TRANSIENT_STORAGE 10 FULL "$candidate_dir" "$index" "$state" "$max_count"
+                        xargs -0 -r -n 64 "$helper" "$root_id" EXECUTABLE_IN_TRANSIENT_STORAGE 10 FULL "$candidate_dir" "$index" "$state" "$max_count" "$prov_roots" "$prov_locator" "$prov_state" "$prov_runtime" "$root" "$ir_root"
                     find "$root" -xdev \
                         \( -path "$ir_root" -o -path "$ir_root/*" -o \
                            -path "$recovery" -o -path "$recovery/*" \) -prune -o \
                         -type f ! \( -perm -0100 -o -perm -0010 -o -perm -0001 \) -print0 2>/dev/null | \
-                        xargs -0 -r -n 1 "$helper" "$root_id" TRANSIENT_CONTENT_PROBE 20 FULL "$candidate_dir" "$index" "$state" "$max_count"
+                        xargs -0 -r -n 64 "$helper" "$root_id" TRANSIENT_CONTENT_PROBE 20 FULL "$candidate_dir" "$index" "$state" "$max_count" "$prov_roots" "$prov_locator" "$prov_state" "$prov_runtime" "$root" "$ir_root"
                 ' sh "$_ir_fdc_mountpoint" "$_ir_fs_candidate_helper" "$_ir_fdc_root_id" \
                 "$IR_ROOT/01_raw/filesystem/candidate_locators" "$_ir_fs_candidate_index" \
-                "$_ir_fdc_state" "$IR_FS_CANDIDATE_COUNT_PER_ROOT" "$IR_ROOT" \
-                "$_ir_fdc_recovery"
+                 "$_ir_fdc_state" "$IR_FS_CANDIDATE_COUNT_PER_ROOT" "$IR_ROOT" \
+                 "$_ir_fdc_recovery" "$_ir_fdc_provenance_roots" "$_ir_fdc_provenance_locator_dir" \
+                 "$_ir_fdc_provenance_state" "$_ir_fdc_provenance_runtime"
             _ir_fdc_rc=$?
             ;;
     esac
     [ -s "$_ir_fdc_out" ] && ir_record_output "${_ir_fdc_out#"$IR_ROOT"/}" || :
     [ -s "$_ir_fdc_err" ] && ir_record_output "${_ir_fdc_err#"$IR_ROOT"/}" || :
-    IFS=' ' read -r IR_FS_CANDIDATE_DISCOVERED IR_FS_CANDIDATE_OMITTED < "$_ir_fdc_state" || :
+    IFS=' ' read -r IR_FS_CANDIDATE_DISCOVERED IR_FS_CANDIDATE_OMITTED IR_FS_CANDIDATE_SUPPRESSED < "$_ir_fdc_state" || :
     case $IR_FS_CANDIDATE_DISCOVERED in ''|*[!0-9]*) IR_FS_CANDIDATE_DISCOVERED=0 ;; esac
     case $IR_FS_CANDIDATE_OMITTED in ''|*[!0-9]*) IR_FS_CANDIDATE_OMITTED=0 ;; esac
+    case $IR_FS_CANDIDATE_SUPPRESSED in ''|*[!0-9]*) IR_FS_CANDIDATE_SUPPRESSED=0 ;; esac
     case $_ir_fdc_rc in
         0)
             if [ "$IR_FS_CANDIDATE_OMITTED" -gt 0 ]; then
@@ -467,7 +668,7 @@ ir_scan_filesystem_root() {
         "${_ir_locator#"$IR_ROOT"/}" "$_ir_sfr_fstype" "$_ir_sfr_source_hex" \
         "$_ir_sfr_key" "$_ir_strategy" "$_ir_start" "$_ir_end" "$_ir_status" \
         "$_ir_gap" "$_ir_artifact_ref" "$IR_FS_CANDIDATE_DISCOVERED" \
-        "$IR_FS_CANDIDATE_OMITTED" "${IR_FS_CANDIDATE_STATUS}:${IR_FS_CANDIDATE_GAP}" >> "$_ir_mount_index"
+        "$IR_FS_CANDIDATE_OMITTED" "${IR_FS_CANDIDATE_STATUS}:${IR_FS_CANDIDATE_GAP}:suppressed=${IR_FS_CANDIDATE_SUPPRESSED}" >> "$_ir_mount_index"
 }
 
 module_filesystem_roots() {
@@ -536,6 +737,14 @@ module_filesystem_roots() {
         [ "$_ir_fc_id" = candidate_id ] && continue
         [ -n "$_ir_fc_locator" ] && ir_record_output "$_ir_fc_locator"
     done < "$_ir_fs_candidate_index"
+    ir_record_output 99_diagnostics/prior_evidence_roots.tsv
+    ir_record_output 99_diagnostics/prior_evidence_state.raw
+    while IFS="$IR_TAB" read -r _ir_pe_id _ir_pe_mount _ir_pe_hex _ir_pe_locator _ir_pe_status _ir_pe_rest
+    do
+        [ "$_ir_pe_id" = container_id ] && continue
+        [ -n "$_ir_pe_locator" ] && ir_record_output "$_ir_pe_locator"
+    done < "$_ir_fdc_provenance_roots"
+    rm -rf -- "$_ir_fdc_provenance_runtime" 2>/dev/null || :
     rm -f -- "$_ir_fs_candidate_helper" 2>/dev/null || :
     ir_record_output 00_case/coverage_by_root.tsv
     if [ "$_ir_root_index" -eq 0 ]; then

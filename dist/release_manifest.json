@@ -7,8 +7,8 @@
   "analyzer_api": "15.3",
   "collector": {
     "path": "collect_linux_ir_universal_0.1.3-dev.1.sh",
-    "sha256": "0eb2b84a6e5aae31cea5fcf62f7e596e7c59ef68a7212bbfadc26c2af6f32c3f",
-    "bytes": 459193,
+    "sha256": "735a192efc806a4436b8d9c02126b7b921f956f37b1756f2d82ffb7e1561d29c",
+    "bytes": 472685,
     "source_order": [
       {
         "path": "collector/core/common.sh",
@@ -68,7 +68,7 @@
       },
       {
         "path": "collector/modules/filesystem.sh",
-        "bytes": 26826
+        "bytes": 40318
       },
       {
         "path": "collector/modules/file_preservation.sh",
