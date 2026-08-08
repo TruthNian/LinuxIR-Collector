@@ -1,5 +1,14 @@
 # Versioning and reproducibility
 
+Current development line:
+
+- product release ID: `linux-ir-v0.1.4-dev.1`;
+- stability: `development`;
+- evidence schema, collector API and analyzer API: `15.3`;
+- branch: `develop/0.1.4-k8s-evidence`;
+- trigger: a reproduced production incident gap where node-local container logs
+  existed but `container_baseline` reported success without acquiring them.
+
 Current stable line:
 
 - product release ID: `linux-ir-v0.1.3`;
@@ -7,8 +16,8 @@ Current stable line:
 - evidence schema, collector API and analyzer API: `15.3`;
 - branch/tag: `main` / `v0.1.3`.
 
-The next development changes must start from `main` and use a new development
-release ID rather than changing the bytes referred to by `v0.1.3`.
+Development changes start from `main` and use a development release ID rather
+than changing the bytes referred to by `v0.1.3`.
 
 Stable baseline:
 

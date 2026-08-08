@@ -211,8 +211,9 @@ module_kernel_baseline
     def test_container_file_identity_change_is_aggregated(self) -> None:
         source = (ROOT / "collector/modules/containers.sh").read_text(encoding="utf-8")
         original = (
-            "    for _ir_path in /etc/docker /etc/containerd /etc/crio "
-            "/var/lib/kubelet/config.yaml /etc/kubernetes/manifests\n"
+            "    for _ir_path in \\\n"
+            "        /etc/docker /etc/containerd /etc/crio /etc/containers /etc/cni/net.d \\\n"
+            "        /var/lib/kubelet/config.yaml /etc/kubernetes/manifests\n"
         )
         self.assertIn(original, source)
         source = source.replace(original, '    for _ir_path in "$IR_TEST_CONTAINER_CONFIG"\n', 1)
@@ -226,16 +227,29 @@ module_kernel_baseline
 set -eu
 . "{ROOT / 'collector/core/common.sh'}"
 . "{ROOT / 'collector/core/budget.sh'}"
+. "{ROOT / 'collector/modules/logs.sh'}"
+. "{ROOT / 'collector/modules/container_evidence.sh'}"
 . "{module}"
 IR_ROOT="{temp}/case"
 IR_TEST_CONTAINER_CONFIG="{config}"
-mkdir -p "$IR_ROOT/01_raw/containers"
+mkdir -p "$IR_ROOT/01_raw/containers" "$IR_ROOT/99_diagnostics" "$IR_ROOT/04_operator_context"
+PROFILE=quick
+DEEP_LOOKBACK_DAYS=30
+SENSITIVE=forensic
 ACTION_TIMEOUT_SEC=5
 MAX_CONFIG_FILE_BYTES=4096
 MAX_PERSISTENCE_TREE_BYTES=4096
+MAX_LOG_FILE_BYTES=4096
+RAW_BUDGET_BYTES=10485760
+FINALIZE_RESERVE_BYTES=0
 ir_capture_bounded_file() {{ IR_LAST_CAPTURE_IDENTITY_STATE=CHANGED_DURING_READ; return "$IR_CAPTURE_RC_CHANGED_DURING_READ"; }}
 ir_record_output() {{ :; }}
 ir_set_action_status() {{ IR_ACTION_STATUS=$1; IR_ACTION_DETAIL=$2; }}
+ir_run_bounded_command() {{ return 0; }}
+ir_container_prepare_kubernetes() {{ IR_CONTAINER_KUBERNETES_DETECTED=0; }}
+ir_container_prepare_docker() {{ IR_CONTAINER_DOCKER_DETECTED=0; }}
+ir_container_prepare_podman() {{ IR_CONTAINER_PODMAN_DETECTED=0; }}
+ir_container_note_host_journal_coverage() {{ :; }}
 module_container_baseline
 [ "$IR_ACTION_STATUS" = PARTIAL ]
 [ "$IR_ACTION_DETAIL" = SOME_CONTAINER_SOURCES_DEGRADED ]

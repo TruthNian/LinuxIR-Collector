@@ -20,6 +20,12 @@ remains the stable baseline; future releases must be triggered by reproducible
 acquisition gaps, with priority on reducing dependence on the target host shell
 and userland tools rather than expanding automated analysis.
 
+The current container-evidence development status and old-environment
+acceptance matrix are recorded in
+[`CONTAINER_EVIDENCE_DEVELOPMENT.zh-CN.md`](CONTAINER_EVIDENCE_DEVELOPMENT.zh-CN.md).
+The implementation contract and extension boundaries are defined in
+[`CONTAINER_EVIDENCE_DESIGN.zh-CN.md`](CONTAINER_EVIDENCE_DESIGN.zh-CN.md).
+
 ## 1. Scope and safety boundaries
 
 This tool is intended for authorized live incident-response collection from
@@ -38,7 +44,8 @@ Linux hosts. Its main coverage includes:
 - Mount inventory; metadata from the system volume and homes; shallow metadata
   and structurally high-risk candidate files from large data volumes.
 - Read-only baselines for Docker, Podman, containerd/`ctr`, and other available
-  container runtimes.
+  container runtimes, plus bounded node-local container logs with auditable,
+  name-independent source scheduling and gap reasons.
 - Preservation of high-value candidates such as deleted executables, memfd
   objects, executables in temporary directories, and similar files.
 
@@ -158,6 +165,8 @@ package size. Actual effective values are written to
 | Raw-evidence budget | 1 GiB | 8 GiB | 32 GiB |
 | Total sample budget | 512 MiB | 4 GiB | 16 GiB |
 | Per-sample limit | 256 MiB | 1 GiB | 4 GiB |
+| Container-log source count | 64 | 256 | 1024 |
+| Container-log action payload | 128 MiB | 1 GiB | 4 GiB |
 | File-candidate limit per root | 128 | 512 | 2048 |
 | Actual-preservation limit per root | 24 | 96 | 384 |
 | Outer archive maximum | 2 GiB | 16 GiB | 64 GiB |
@@ -378,8 +387,22 @@ boundary supplied by an outer archive; its final `seal_state` is `UNSEALED`.
   and relevant sysctl values.
 - When available, read-only output from `lsmod`, BPF, `tc`, nftables, and
   iptables/ipset.
-- When available, Docker, Podman, and `ctr` state plus common container
-  configuration locations.
+- When available, Docker, Podman, `ctr`, and `crictl` state plus common
+  container configuration locations.
+- Node-local Kubernetes/CRI logs from `/var/log/containers`, `/var/log/pods`,
+  and a kubelet-configured `podLogsDir`. Current sources are scheduled before
+  rotations without using workload names or log contents.
+- Docker `json-file` and `local` raw sources under the runtime-reported data
+  root, `/var/lib/docker`, or the common `/opt/docker` layout, plus Podman
+  `k8s-file` sources in the current runtime context.
+- Stable group hashing, per-root candidate quotas, and per-group rotation
+  quotas prevent one workload from consuming the source budget. Count,
+  per-file, action-payload, raw-package, free-space, discovery-output, and time
+  limits remain independent.
+- `log_root_index.tsv`, `log_candidate_index.tsv`, `log_source_index.tsv`,
+  `adapter_coverage.tsv`, and `log_coverage.tsv` record discovery, identity,
+  scheduling, representation, artifacts, aliases, delegated sources, and every
+  bounded, unsupported, unavailable, or failed reason.
 
 ### 7.6 Filesystem coverage and large-data-volume policy
 

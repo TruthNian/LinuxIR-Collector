@@ -8,6 +8,9 @@ Linux IR Collector 是一个“采集优先”的 Linux 失陷主机应急取证
 
 正式开发计划见 [`DEVELOPMENT_PLAN.zh-CN.md`](DEVELOPMENT_PLAN.zh-CN.md)。计划以 `0.1.3` 为稳定基线，后续版本只由可复现的采集缺口触发，优先降低对目标机 shell 和用户态工具的依赖，不把自动分析作为当前阶段的核心目标。
 
+当前容器证据开发状态、复现结果和旧环境验收矩阵见 [`CONTAINER_EVIDENCE_DEVELOPMENT.zh-CN.md`](CONTAINER_EVIDENCE_DEVELOPMENT.zh-CN.md)。
+实现合同和扩展边界见 [`CONTAINER_EVIDENCE_DESIGN.zh-CN.md`](CONTAINER_EVIDENCE_DESIGN.zh-CN.md)。
+
 ## 1. 适用范围与安全边界
 
 本工具适合对已获授权的 Linux 主机进行在线应急采集，重点覆盖：
@@ -18,7 +21,7 @@ Linux IR Collector 是一个“采集优先”的 Linux 失陷主机应急取证
 - systemd、cron、init、profile、udev、tmpfiles、内核模块加载、`ld.so.preload` 等系统持久化位置；
 - 安全、认证、审计、系统、内核、计划任务、包管理、云初始化及 native journal 日志；
 - 挂载点清单、系统盘与 home 元数据、大数据盘的浅层元数据和结构性高风险文件候选；
-- Docker、Podman、containerd/`ctr` 等容器运行时的只读基线；
+- Docker、Podman、containerd/`ctr` 等容器运行时的只读基线，以及带名称无关调度和缺口原因的有界节点本地容器日志；
 - deleted executable、memfd、临时目录执行文件及其它高价值候选的内容保全。
 
 本工具不是磁盘镜像、内存镜像、Rootkit 检测器、网络流量回溯平台或应用专用取证套件。它不能保证发现所有恶意行为，也不能证明主机安全。以下情况仍需结合 EDR、NDR/防火墙、云控制面、离线磁盘、内存和业务日志：
@@ -101,6 +104,8 @@ sudo sh collect_linux_ir_universal_VERSION.sh [选项] OUTPUT_DIRECTORY
 | 原始证据预算 | 1 GiB | 8 GiB | 32 GiB |
 | 样本总预算 | 512 MiB | 4 GiB | 16 GiB |
 | 单样本上限 | 256 MiB | 1 GiB | 4 GiB |
+| 容器日志源数量 | 64 | 256 | 1024 |
+| 容器日志动作 payload | 128 MiB | 1 GiB | 4 GiB |
 | 每 root 文件候选上限 | 128 | 512 | 2048 |
 | 每 root 实际保全上限 | 24 | 96 | 384 |
 | 外层归档最大值 | 2 GiB | 16 GiB | 64 GiB |
@@ -262,7 +267,11 @@ sudo sh /var/tmp/collect_linux_ir_universal.sh \
 - native journal 文件及在非 `metadata` 模式下生成的限定窗口 rendered journal；
 - `/proc/modules`、内核 cmdline、mountinfo、文件系统、LSM/lockdown 和相关 sysctl；
 - 可用时采集 `lsmod`、BPF、`tc`、nftables、iptables/ipset 的只读输出；
-- 可用时采集 Docker、Podman、`ctr` 状态和常见容器配置位置。
+- 可用时采集 Docker、Podman、`ctr`、`crictl` 状态和常见容器配置位置；
+- 从 `/var/log/containers`、`/var/log/pods` 和 kubelet 自定义 `podLogsDir` 采集节点本地 Kubernetes/CRI 日志；当前源先于轮转源，选择不使用工作负载名称或日志内容；
+- 从 Docker 实际 data-root、`/var/lib/docker` 或常见 `/opt/docker` 布局采集 `json-file` 与 `local` 原始日志，并采集当前 Podman 上下文的 `k8s-file` 来源；
+- 稳定 group 散列、每根候选配额和每组轮转配额防止单个工作负载耗尽来源预算；数量、单文件、动作 payload、全包预算、剩余空间、发现输出和时间限制彼此独立；
+- `log_root_index.tsv`、`log_candidate_index.tsv`、`log_source_index.tsv`、`adapter_coverage.tsv` 与 `log_coverage.tsv` 记录发现、身份、调度、表示、产物、别名、委托来源以及所有有界、不支持、不可用或失败原因。
 
 ### 7.6 文件系统覆盖与大数据盘策略
 
