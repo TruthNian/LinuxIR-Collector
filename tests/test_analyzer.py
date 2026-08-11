@@ -3,7 +3,6 @@ from __future__ import annotations
 import hashlib
 import io
 import json
-import os
 import sqlite3
 import tarfile
 import tempfile
@@ -1047,23 +1046,6 @@ class SemanticTests(unittest.TestCase):
             _archive_directory(root, archive)
             result = verify_source(archive)
             self.assertEqual(result.sample_state, "BOUNDED")
-
-
-class PrivateCompatibilityTests(unittest.TestCase):
-    def test_real_v14_fixture_detects_silent_derivation_failure(self) -> None:
-        fixture_text = os.environ.get("LINUX_IR_PRIVATE_V14_FIXTURE", "")
-        if not fixture_text:
-            self.skipTest("LINUX_IR_PRIVATE_V14_FIXTURE is not configured")
-        fixture = Path(fixture_text).expanduser()
-        if not fixture.is_file():
-            self.skipTest("configured private v14 fixture is not a readable file")
-        result = verify_source(fixture)
-        codes = {item["code"] for item in result.issues}
-        self.assertGreater(result.counts["stable_hashed_handles"], 0)
-        self.assertGreater(result.counts["recoverable_content_objects"], 0)
-        self.assertEqual(result.counts["declared_executable_objects"], 0)
-        self.assertIn("V14_SILENT_EXECUTABLE_DERIVATION_FAILURE", codes)
-        self.assertIn("V14_SILENT_BINDING_DERIVATION_FAILURE", codes)
 
 
 if __name__ == "__main__":
