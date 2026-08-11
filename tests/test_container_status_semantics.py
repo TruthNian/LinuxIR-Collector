@@ -15,6 +15,18 @@ class ContainerStatusSemanticsTests(unittest.TestCase):
     def _run_case(self, complete_logs: bool) -> subprocess.CompletedProcess[str]:
         with tempfile.TemporaryDirectory() as raw_temp:
             temp = Path(raw_temp)
+            source = (ROOT / "collector/modules/containers.sh").read_text(encoding="utf-8")
+            original = (
+                "    for _ir_path in \\\n"
+                "        /etc/docker /etc/containerd /etc/crio /etc/containers /etc/cni/net.d \\\n"
+                "        /var/lib/kubelet/config.yaml /etc/kubernetes/manifests\n"
+            )
+            self.assertIn(original, source)
+            source = source.replace(original, '    for _ir_path in "$IR_TEST_CONTAINER_CONFIG"\n', 1)
+            module = temp / "containers-fixture.sh"
+            module.write_text(source, encoding="utf-8")
+            config = temp / "container-config"
+            config.mkdir()
             fake_bin = temp / "bin"
             fake_bin.mkdir()
             fake_crictl = fake_bin / "crictl"
@@ -25,11 +37,13 @@ class ContainerStatusSemanticsTests(unittest.TestCase):
             script = f'''\
 set -eu
 . "{ROOT / 'collector/core/common.sh'}"
+. "{ROOT / 'collector/core/budget.sh'}"
 . "{ROOT / 'collector/modules/container_evidence.sh'}"
-. "{ROOT / 'collector/modules/containers.sh'}"
+. "{module}"
 PATH="{fake_bin}:$PATH"
 export PATH
 IR_ROOT="{case}"
+IR_TEST_CONTAINER_CONFIG="{config}"
 IR_CURRENT_ACTION_DIR="$IR_ROOT/action"
 mkdir -p "$IR_ROOT/01_raw/containers" "$IR_ROOT/01_raw/logs" "$IR_ROOT/04_operator_context" "$IR_ROOT/99_diagnostics" "$IR_CURRENT_ACTION_DIR"
 : > "$IR_CURRENT_ACTION_DIR/artifact_refs.txt"
@@ -45,6 +59,8 @@ IR_ACTION_OUTPUT_COUNT=0
 ir_record_output() {{ :; }}
 ir_set_action_status() {{ IR_ACTION_STATUS=$1; IR_ACTION_DETAIL=$2; }}
 ir_logs_source_timeout() {{ printf '5\n'; }}
+ir_capture_tree_tar() {{ return 0; }}
+ir_capture_bounded_file() {{ IR_LAST_CAPTURE_IDENTITY_STATE=STRONGLY_OBSERVED; return 0; }}
 ir_run_bounded_command() {{
     if [ "$5" = crictl ]; then
         printf 'generic runtime command failure\n' > "$4"
