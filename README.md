@@ -114,7 +114,7 @@ action status, and evidence-gap table.
 ## 3. Command form
 
 ```text
-sudo sh collect_linux_ir_universal_VERSION.sh [options] OUTPUT_DIRECTORY
+sudo sh collect_linux_ir_universal.sh [options] OUTPUT_DIRECTORY
 ```
 
 `OUTPUT_DIRECTORY` is the output parent directory, not the final evidence
@@ -400,9 +400,11 @@ boundary supplied by an outer archive; its final `seal_state` is `UNSEALED`.
   per-file, action-payload, raw-package, free-space, discovery-output, and time
   limits remain independent.
 - `log_root_index.tsv`, `log_candidate_index.tsv`, `log_source_index.tsv`,
-  `adapter_coverage.tsv`, and `log_coverage.tsv` record discovery, identity,
-  scheduling, representation, artifacts, aliases, delegated sources, and every
-  bounded, unsupported, unavailable, or failed reason.
+  `adapter_coverage.tsv`, `runtime_command_coverage.tsv`, and `log_coverage.tsv`
+  record discovery, identity, scheduling, representation, artifacts, aliases,
+  delegated sources, supplemental runtime-command results, and every bounded,
+  unsupported, unavailable, or failed reason. Supplemental command failures do
+  not override a complete raw file-log coverage result.
 
 ### 7.6 Filesystem coverage and large-data-volume policy
 

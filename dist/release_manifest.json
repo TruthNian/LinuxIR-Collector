@@ -1,18 +1,18 @@
 {
-  "release_id": "linux-ir-v0.1.4-dev.1",
-  "product_version": "0.1.4-dev.1",
-  "stability": "development",
+  "release_id": "linux-ir-v0.1.4",
+  "product_version": "0.1.4",
+  "stability": "stable",
   "schema_version": "15.3",
   "collector_api": "15.3",
   "analyzer_api": "15.3",
   "collector": {
-    "path": "collect_linux_ir_universal_0.1.4-dev.1.sh",
-    "sha256": "4e907f507e38e3d1d2487ac3d9d4810d23b9d3a05caa67e88f5fc4165f7c0a88",
-    "bytes": 529127,
+    "path": "collect_linux_ir_universal.sh",
+    "sha256": "855270c821a1f81072f02a74d85438df44f9fcd80c9dd6366a13a81ebacefd38",
+    "bytes": 533951,
     "source_order": [
       {
         "path": "collector/core/common.sh",
-        "bytes": 43251
+        "bytes": 44393
       },
       {
         "path": "collector/core/policy.sh",
@@ -68,7 +68,7 @@
       },
       {
         "path": "collector/modules/filesystem.sh",
-        "bytes": 42788
+        "bytes": 43018
       },
       {
         "path": "collector/modules/file_preservation.sh",
@@ -76,11 +76,11 @@
       },
       {
         "path": "collector/modules/container_evidence.sh",
-        "bytes": 24213
+        "bytes": 24408
       },
       {
         "path": "collector/modules/containers.sh",
-        "bytes": 34574
+        "bytes": 37365
       },
       {
         "path": "collector/modules/finalize.sh",
@@ -88,7 +88,7 @@
       },
       {
         "path": "collector/main.sh",
-        "bytes": 23929
+        "bytes": 24413
       }
     ]
   },

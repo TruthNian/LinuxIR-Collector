@@ -71,6 +71,39 @@ set -eu
         )
         self.assertEqual(result.returncode, 0, result.stderr + "\n" + result.stdout)
 
+    def test_root_path_join_never_creates_double_slash_collector_paths(self) -> None:
+        script = f'''\
+set -eu
+. "{ROOT / 'collector/core/common.sh'}"
+[ "$(ir_path_join / var/tmp)" = /var/tmp ]
+[ "$(ir_path_join / tmp)" = /tmp ]
+[ "$(ir_path_join /var/tmp/ evidence)" = /var/tmp/evidence ]
+[ "$(ir_path_join relative/output child)" = relative/output/child ]
+'''
+        result = subprocess.run(
+            ["/bin/sh", "-c", script], text=True, capture_output=True, timeout=5, check=False
+        )
+        self.assertEqual(result.returncode, 0, result.stderr + "\n" + result.stdout)
+
+    def test_output_directory_resolution_is_independent_of_working_directory_and_readlink(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            output = base / "parent" / "output dir"
+            output.mkdir(parents=True)
+            script = f'''\
+set -eu
+. "{ROOT / 'collector/core/common.sh'}"
+cd "{base / 'parent'}"
+readlink() {{ return 1; }}
+resolved=$(ir_existing_absolute_path './output dir')
+[ "$resolved" = "{output}" ]
+[ "$(ir_path_join "$resolved" child)" = "{output}/child" ]
+'''
+            result = subprocess.run(
+                ["/bin/sh", "-c", script], text=True, capture_output=True, timeout=5, check=False
+            )
+        self.assertEqual(result.returncode, 0, result.stderr + "\n" + result.stdout)
+
     def test_collector_output_tree_is_not_discovered_as_a_candidate(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             script = f'''\

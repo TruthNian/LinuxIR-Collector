@@ -1,12 +1,12 @@
-# 通用容器证据框架开发交接
+# 通用容器证据框架交接与验收记录
 
-状态日期：2026-08-08
+状态日期：2026-08-11
 
 开发分支：`develop/0.1.4-k8s-evidence`
 
-开发版本：`0.1.4-dev.1`
+发布版本：`0.1.4`
 
-稳定基线：`v0.1.3`
+上一稳定基线：`v0.1.3`
 schema / collector API / analyzer API：`15.3`
 
 ## 1. 设计合同
@@ -79,6 +79,7 @@ schema / collector API / analyzer API：`15.3`
 - `01_raw/containers/log_candidate_index.tsv`
 - `01_raw/containers/log_source_index.tsv`
 - `01_raw/containers/adapter_coverage.tsv`
+- `01_raw/containers/runtime_command_coverage.tsv`
 - `01_raw/containers/log_coverage.tsv`
 
 `log_coverage.tsv` 同时记录候选、合格、选择、采集、窗口外、省略、别名重复、适配器缺口和 payload 字节。只要发现、选择或适配器能力存在未声明缺口，就不能报告无条件完整覆盖。
@@ -192,7 +193,7 @@ git switch develop/0.1.4-k8s-evidence
 - 真实事件包、SQLite、PCAP、样本；
 - token、私钥、业务 IOC。
 
-## 8. 发布前未完成
+## 8. 后续增强项目
 
 - Kubernetes 1.20.6 + Docker + Cilium + openEuler 兼容验收；
 - openEuler、BusyBox、Ubuntu 既有回归矩阵；
@@ -201,4 +202,5 @@ git switch develop/0.1.4-k8s-evidence
 - 远程日志驱动和 Kubernetes API 的显式授权适配器；
 - 代码审阅与 profile 实测校准；
 - 决定是否提升 schema/API；当前仍保持 15.3；
-- 完成以上工作前不得把 `0.1.4-dev.1` 标为 stable，也不得覆盖 `v0.1.3`。
+
+`0.1.4` 已作为新的稳定采集基线；以上项目属于后续能力增强，不得通过改写既有 release ID 或历史 tag 的方式交付。

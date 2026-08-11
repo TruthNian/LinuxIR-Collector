@@ -555,7 +555,13 @@ module_container_baseline() {
     _ir_container_bounded_bytes=0
     _ir_container_identity_weak=0
     _ir_container_identity_changed=0
+    _ir_container_inventory_fail=0
+    _ir_container_inventory_bounded_time=0
+    _ir_container_inventory_bounded_bytes=0
     ir_container_evidence_init
+    _ir_container_inventory_index="$IR_ROOT/01_raw/containers/runtime_command_coverage.tsv"
+    printf 'source_id\tcommand\tstatus\texit_code\tartifact_refs\tgap_reason\n' \
+        > "$_ir_container_inventory_index"
 
     for _ir_pair in \
         'docker_ps:docker:ps:-a:--no-trunc' \
@@ -589,15 +595,44 @@ module_container_baseline() {
         else
             _ir_rc=$?
         fi
-        [ ! -s "$_ir_out" ] || ir_record_output "${_ir_out#"$IR_ROOT"/}"
-        [ ! -s "$_ir_err" ] || ir_record_output "${_ir_err#"$IR_ROOT"/}"
+        _ir_inventory_refs=''
+        if [ -s "$_ir_out" ]; then
+            ir_record_output "${_ir_out#"$IR_ROOT"/}"
+            _ir_inventory_refs=${_ir_out#"$IR_ROOT"/}
+        fi
+        if [ -s "$_ir_err" ]; then
+            ir_record_output "${_ir_err#"$IR_ROOT"/}"
+            [ -z "$_ir_inventory_refs" ] || _ir_inventory_refs="${_ir_inventory_refs},"
+            _ir_inventory_refs="${_ir_inventory_refs}${_ir_err#"$IR_ROOT"/}"
+        fi
         case $_ir_rc in
-            0) _ir_container_ok=$((_ir_container_ok + 1)) ;;
-            124) _ir_container_bounded_time=$((_ir_container_bounded_time + 1)) ;;
-            125) _ir_container_bounded_bytes=$((_ir_container_bounded_bytes + 1)) ;;
-            *) _ir_container_fail=$((_ir_container_fail + 1)) ;;
+            0)
+                _ir_inventory_status=SUCCESS
+                _ir_inventory_gap=NONE
+                _ir_container_ok=$((_ir_container_ok + 1))
+                ;;
+            124)
+                _ir_inventory_status=BOUNDED_TIME
+                _ir_inventory_gap=COMMAND_TIMEOUT
+                _ir_container_inventory_bounded_time=$((_ir_container_inventory_bounded_time + 1))
+                ;;
+            125)
+                _ir_inventory_status=BOUNDED_BYTES
+                _ir_inventory_gap=OUTPUT_LIMIT
+                _ir_container_inventory_bounded_bytes=$((_ir_container_inventory_bounded_bytes + 1))
+                ;;
+            *)
+                _ir_inventory_status=PARTIAL
+                _ir_inventory_gap=COMMAND_FAILED
+                _ir_container_inventory_fail=$((_ir_container_inventory_fail + 1))
+                ;;
         esac
+        printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
+            "$_ir_name" "$_ir_cmd" "$_ir_inventory_status" "$_ir_rc" \
+            "${_ir_inventory_refs:-NONE}" "$_ir_inventory_gap" \
+            >> "$_ir_container_inventory_index"
     done
+    ir_record_output 01_raw/containers/runtime_command_coverage.tsv
 
     ir_container_prepare_kubernetes
     ir_container_prepare_docker
@@ -660,6 +695,14 @@ module_container_baseline() {
     _ir_container_bounded_bytes=$((_ir_container_bounded_bytes + IR_CONTAINER_LOG_BOUNDED_BYTES + IR_CONTAINER_LOG_DISCOVERY_BYTES))
     _ir_container_identity_weak=$((_ir_container_identity_weak + IR_CONTAINER_LOG_IDENTITY_WEAK))
     _ir_container_identity_changed=$((_ir_container_identity_changed + IR_CONTAINER_LOG_IDENTITY_CHANGED))
+    _ir_container_inventory_degraded=$((_ir_container_inventory_fail + \
+        _ir_container_inventory_bounded_time + _ir_container_inventory_bounded_bytes))
+    _ir_container_logs_complete=0
+    case ${IR_CONTAINER_LOG_COVERAGE_STATUS:-UNKNOWN} in
+        COMPLETE|COMPLETE_WITH_DECLARED_GAPS)
+            [ "$IR_CONTAINER_LOG_CAPTURED" -gt 0 ] && _ir_container_logs_complete=1
+            ;;
+    esac
     if [ "$_ir_container_any" -eq 0 ]; then
         ir_set_action_status EMPTY_VALIDATED NO_CONTAINER_RUNTIME_OBSERVED
     elif [ "$_ir_container_fail" -gt 0 ] || [ "$_ir_container_identity_changed" -gt 0 ]; then
@@ -671,6 +714,15 @@ module_container_baseline() {
     elif [ "$IR_CONTAINER_LOG_DISCOVERY_BOUNDED" -gt 0 ] || \
          [ "$IR_CONTAINER_LOG_BOUNDED_COUNT" -gt 0 ]; then
         ir_set_action_status BOUNDED_COUNT CONTAINER_ACQUISITION_COUNT_BOUND
+    elif [ "$_ir_container_inventory_degraded" -gt 0 ] && \
+         [ "$_ir_container_logs_complete" -eq 1 ]; then
+        ir_set_action_status SUCCESS CONTAINER_BASELINE_AND_LOGS_CAPTURED_WITH_RUNTIME_INVENTORY_GAPS
+    elif [ "$_ir_container_inventory_fail" -gt 0 ]; then
+        ir_set_action_status PARTIAL RUNTIME_INVENTORY_DEGRADED
+    elif [ "$_ir_container_inventory_bounded_time" -gt 0 ]; then
+        ir_set_action_status BOUNDED_TIME RUNTIME_INVENTORY_TIME_BOUND
+    elif [ "$_ir_container_inventory_bounded_bytes" -gt 0 ]; then
+        ir_set_action_status BOUNDED_BYTES RUNTIME_INVENTORY_BYTE_BOUND
     elif [ "$_ir_container_identity_weak" -gt 0 ]; then
         ir_set_action_status SUCCESS CONTAINER_BASELINE_CAPTURED_IDENTITY_DEGRADED
     elif [ "$IR_CONTAINER_ADAPTER_DECLARED_GAPS" -gt 0 ]; then
@@ -682,10 +734,12 @@ module_container_baseline() {
     else
         ir_set_action_status SUCCESS CONTAINER_BASELINE_CAPTURED
     fi
-    printf 'container_sources=%s captured=%s failures=%s bounded_time=%s bounded_bytes=%s identity_weak=%s identity_changed=%s log_roots=%s log_inventoried=%s log_eligible=%s log_selected=%s log_captured=%s log_omitted=%s log_bytes=%s adapter_gaps=%s scheduler=generation_then_stable_group_hash\n' \
+    printf 'container_sources=%s captured=%s failures=%s bounded_time=%s bounded_bytes=%s identity_weak=%s identity_changed=%s inventory_failures=%s inventory_bounded_time=%s inventory_bounded_bytes=%s log_coverage=%s log_roots=%s log_inventoried=%s log_eligible=%s log_selected=%s log_captured=%s log_omitted=%s log_bytes=%s adapter_gaps=%s scheduler=generation_then_stable_group_hash\n' \
         "$_ir_container_any" "$_ir_container_ok" "$_ir_container_fail" \
         "$_ir_container_bounded_time" "$_ir_container_bounded_bytes" \
         "$_ir_container_identity_weak" "$_ir_container_identity_changed" \
+        "$_ir_container_inventory_fail" "$_ir_container_inventory_bounded_time" \
+        "$_ir_container_inventory_bounded_bytes" "${IR_CONTAINER_LOG_COVERAGE_STATUS:-UNKNOWN}" \
         "$IR_CONTAINER_LOG_ROOT_COUNT" "$IR_CONTAINER_LOG_INDEX" "$IR_CONTAINER_LOG_ELIGIBLE" \
         "$IR_CONTAINER_LOG_SELECTED" "$IR_CONTAINER_LOG_CAPTURED" "$IR_CONTAINER_LOG_OMITTED" \
         "$IR_CONTAINER_LOG_BYTES_USED" "$IR_CONTAINER_ADAPTER_DECLARED_GAPS"

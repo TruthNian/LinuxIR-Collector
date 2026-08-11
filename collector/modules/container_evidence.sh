@@ -170,6 +170,8 @@ ir_container_evidence_init() {
     IR_CONTAINER_LOG_DISCOVERY_TIME=0
     IR_CONTAINER_LOG_DISCOVERY_BYTES=0
     IR_CONTAINER_ADAPTER_DECLARED_GAPS=0
+    IR_CONTAINER_LOG_COVERAGE_STATUS=UNKNOWN
+    IR_CONTAINER_LOG_COVERAGE_GAP=NOT_FINALIZED
     IR_CONTAINER_LOG_SOURCE_LIMIT=$(ir_container_log_source_limit)
     IR_CONTAINER_LOG_INVENTORY_LIMIT=$(ir_container_log_inventory_limit)
     IR_CONTAINER_LOG_TOTAL_LIMIT=$(ir_container_log_total_limit)
@@ -489,6 +491,8 @@ ir_container_evidence_finalize() {
         _ir_cef_coverage=EMPTY_VALIDATED
         _ir_cef_gap=NO_LOCAL_CONTAINER_LOG_ROOT
     fi
+    IR_CONTAINER_LOG_COVERAGE_STATUS=$_ir_cef_coverage
+    IR_CONTAINER_LOG_COVERAGE_GAP=$_ir_cef_gap
     {
         printf 'field\tvalue\n'
         printf 'coverage_status\t%s\n' "$_ir_cef_coverage"

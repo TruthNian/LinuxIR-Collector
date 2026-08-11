@@ -60,7 +60,7 @@ date -u +%s
 ## 3. 命令格式
 
 ```text
-sudo sh collect_linux_ir_universal_VERSION.sh [选项] OUTPUT_DIRECTORY
+sudo sh collect_linux_ir_universal.sh [选项] OUTPUT_DIRECTORY
 ```
 
 `OUTPUT_DIRECTORY` 是输出父目录，不是最终证据目录。它必须在运行前存在且可写，并且整条命令只能提供一个输出父目录。
@@ -271,7 +271,7 @@ sudo sh /var/tmp/collect_linux_ir_universal.sh \
 - 从 `/var/log/containers`、`/var/log/pods` 和 kubelet 自定义 `podLogsDir` 采集节点本地 Kubernetes/CRI 日志；当前源先于轮转源，选择不使用工作负载名称或日志内容；
 - 从 Docker 实际 data-root、`/var/lib/docker` 或常见 `/opt/docker` 布局采集 `json-file` 与 `local` 原始日志，并采集当前 Podman 上下文的 `k8s-file` 来源；
 - 稳定 group 散列、每根候选配额和每组轮转配额防止单个工作负载耗尽来源预算；数量、单文件、动作 payload、全包预算、剩余空间、发现输出和时间限制彼此独立；
-- `log_root_index.tsv`、`log_candidate_index.tsv`、`log_source_index.tsv`、`adapter_coverage.tsv` 与 `log_coverage.tsv` 记录发现、身份、调度、表示、产物、别名、委托来源以及所有有界、不支持、不可用或失败原因。
+- `log_root_index.tsv`、`log_candidate_index.tsv`、`log_source_index.tsv`、`adapter_coverage.tsv`、`runtime_command_coverage.tsv` 与 `log_coverage.tsv` 记录发现、身份、调度、表示、产物、别名、委托来源、补充运行时命令结果以及所有有界、不支持、不可用或失败原因；补充命令失败不会覆盖完整的原始文件日志结论。
 
 ### 7.6 文件系统覆盖与大数据盘策略
 

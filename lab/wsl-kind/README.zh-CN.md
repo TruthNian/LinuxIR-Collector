@@ -71,7 +71,7 @@ python3 build/build_release.py
 sh lab/wsl-kind/run-collector.sh /tmp/linuxir-lab-evidence/baseline
 ```
 
-稳定标签 `v0.1.3` 只能看到容器运行时基线，无法带回 CoreDNS 节点日志，这是修改前基线。`0.1.4-dev.1` 增强实现必须让同一条命令在 `01_raw/containers/log_source_index.tsv` 的可审计索引与受限内容中找到 `onlyoffice.lab.invalid`，并让 `log_coverage.tsv` 明确记录完整、有界或失败状态。
+稳定标签 `v0.1.3` 只能看到容器运行时基线，无法带回 CoreDNS 节点日志，这是修改前基线。`0.1.4` 增强实现必须让同一条命令在 `01_raw/containers/log_source_index.tsv` 的可审计索引与受限内容中找到 `onlyoffice.lab.invalid`，并让 `log_coverage.tsv` 明确记录完整、有界或失败状态。
 
 ## 周一真实环境最小验收
 

@@ -313,6 +313,9 @@ fch_find_package() {
 }
 fch_process() {
  source_path=$1
+ case $source_path in
+     "$ir_root"|"$ir_root"/*) return 0 ;;
+ esac
  [ "${IR_COLLECTOR_SOURCE_PATH-}" != "$source_path" ] || return 0
  [ "${IR_SELF_PATH-}" != "$source_path" ] || return 0
  fch_current_reason=$reason
@@ -443,16 +446,16 @@ ir_filesystem_discover_candidates() {
                 _ir_fdc_varlib=/var/lib
                 _ir_fdc_varcache=/var/cache
             else
-                _ir_fdc_tmp="$_ir_fdc_mountpoint/tmp"
-                _ir_fdc_vartmp="$_ir_fdc_mountpoint/var/tmp"
-                _ir_fdc_shm="$_ir_fdc_mountpoint/dev/shm"
-                _ir_fdc_proc="$_ir_fdc_mountpoint/proc"
-                _ir_fdc_sys="$_ir_fdc_mountpoint/sys"
-                _ir_fdc_dev="$_ir_fdc_mountpoint/dev"
-                _ir_fdc_run="$_ir_fdc_mountpoint/run"
-                _ir_fdc_home="$_ir_fdc_mountpoint/home"
-                _ir_fdc_varlib="$_ir_fdc_mountpoint/var/lib"
-                _ir_fdc_varcache="$_ir_fdc_mountpoint/var/cache"
+                _ir_fdc_tmp=$(ir_path_join "$_ir_fdc_mountpoint" tmp)
+                _ir_fdc_vartmp=$(ir_path_join "$_ir_fdc_mountpoint" var/tmp)
+                _ir_fdc_shm=$(ir_path_join "$_ir_fdc_mountpoint" dev/shm)
+                _ir_fdc_proc=$(ir_path_join "$_ir_fdc_mountpoint" proc)
+                _ir_fdc_sys=$(ir_path_join "$_ir_fdc_mountpoint" sys)
+                _ir_fdc_dev=$(ir_path_join "$_ir_fdc_mountpoint" dev)
+                _ir_fdc_run=$(ir_path_join "$_ir_fdc_mountpoint" run)
+                _ir_fdc_home=$(ir_path_join "$_ir_fdc_mountpoint" home)
+                _ir_fdc_varlib=$(ir_path_join "$_ir_fdc_mountpoint" var/lib)
+                _ir_fdc_varcache=$(ir_path_join "$_ir_fdc_mountpoint" var/cache)
             fi
             ir_run_bounded_command "$IR_FS_CANDIDATE_TIMEOUT" "$IR_FS_CANDIDATE_BYTES" \
                 "$_ir_fdc_out" "$_ir_fdc_err" sh -c '

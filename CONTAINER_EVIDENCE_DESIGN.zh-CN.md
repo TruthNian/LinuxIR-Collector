@@ -177,16 +177,18 @@ adapter → runtime → scope/workload group → container source → generation
 - `log_candidate_index.tsv`：所有已清点候选及标准化元数据；
 - `log_source_index.tsv`：每个候选的最终选择和采集结果；
 - `adapter_coverage.tsv`：适配器能力、委托、不支持和失败；
+- `runtime_command_coverage.tsv`：补充运行时命令的独立状态、退出码和原始输出引用；
 - `log_coverage.tsv`：动作级聚合覆盖。
 
 动作级状态优先级：
 
 ```text
-PARTIAL/CHANGED > BOUNDED_TIME > BOUNDED_BYTES > BOUNDED_COUNT
+MATERIAL_PARTIAL/CHANGED > MATERIAL_BOUNDED_TIME > MATERIAL_BOUNDED_BYTES
+> MATERIAL_BOUNDED_COUNT > SUCCESS_WITH_RUNTIME_INVENTORY_GAPS
 > SUCCESS_WITH_DECLARED_GAPS > SUCCESS > EMPTY_VALIDATED
 ```
 
-只有满足以下条件才能报告完整成功：所有已发现根完成清点；所有合格候选均未因边界省略；所有已选择来源均成功或按策略完整表示；没有未声明的适配器失败。
+只有满足以下条件才能报告原始日志完整：所有已发现根完成清点；所有合格候选均未因边界省略；所有已选择来源均成功或按策略完整表示；没有未声明的文件适配器失败。运行时列表、状态等补充只读命令单独记账；它们失败时，如果原始文件日志已经完整，动作保持 `SUCCESS` 但使用明确的 `WITH_RUNTIME_INVENTORY_GAPS` detail。没有完整原始日志补偿时，命令失败仍必须传播为 `PARTIAL` 或相应边界状态。
 
 ## 9. 安全与隐私约束
 
@@ -216,6 +218,7 @@ PARTIAL/CHANGED > BOUNDED_TIME > BOUNDED_BYTES > BOUNDED_COUNT
 - 超大来源产生精确 head/tail 和 `BOUNDED_BYTES`；
 - 不可读根产生 `PARTIAL/ROOT_NOT_READABLE`；
 - 目录清点超时、输出上限和候选上限均传播为覆盖缺口；
+- 补充运行时命令失败在文件日志完整时保留成功附带缺口，在没有完整日志补偿时仍为 `PARTIAL`；
 - 来源读取期间发生变化会提升动作状态；
 - metadata 策略不复制正文；
 - 全量现有测试通过，构建清单与生成物一致。

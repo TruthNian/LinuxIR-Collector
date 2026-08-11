@@ -29,7 +29,7 @@ class ReleaseContractTests(unittest.TestCase):
         self.assertIn(release["stability"], {"development", "stable"})
         self.assertEqual(
             release["artifact_name"],
-            f'collect_linux_ir_universal_{release["product_version"]}.sh',
+            "collect_linux_ir_universal.sh",
         )
         if release["stability"] == "stable":
             self.assertNotIn("-", release["product_version"])
