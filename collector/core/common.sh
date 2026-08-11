@@ -164,11 +164,40 @@ ir_require_safe_id() {
     ir_is_safe_id "$2" || ir_die "$1 只允许 A-Z、a-z、0-9、点、下划线和短横线"
 }
 
+# Join a directory and one relative child without depending on the caller's
+# working directory.  In particular, joining the filesystem root must produce
+# /child rather than //child: find preserves that lexical double slash, which
+# can otherwise bypass exact subtree-pruning expressions.
+ir_path_join() {
+    _ir_pj_base=$1
+    _ir_pj_child=$2
+    while [ "${_ir_pj_base%/}" != "$_ir_pj_base" ] && [ "$_ir_pj_base" != / ]; do
+        _ir_pj_base=${_ir_pj_base%/}
+    done
+    while [ "${_ir_pj_child#/}" != "$_ir_pj_child" ]; do
+        _ir_pj_child=${_ir_pj_child#/}
+    done
+    case $_ir_pj_base in
+        '') printf '%s\n' "$_ir_pj_child" ;;
+        /) printf '/%s\n' "$_ir_pj_child" ;;
+        *) printf '%s/%s\n' "$_ir_pj_base" "$_ir_pj_child" ;;
+    esac
+}
+
 ir_existing_absolute_path() {
     _ir_eap_path=$1
     if command -v readlink >/dev/null 2>&1; then
         _ir_eap_resolved=$(readlink -f -- "$_ir_eap_path" 2>/dev/null) || \
             _ir_eap_resolved=$(readlink -f "$_ir_eap_path" 2>/dev/null) || _ir_eap_resolved=''
+        if [ -n "$_ir_eap_resolved" ]; then
+            printf '%s\n' "$_ir_eap_resolved"
+            return 0
+        fi
+    fi
+    if [ -d "$_ir_eap_path" ]; then
+        _ir_eap_resolved=$(CDPATH= cd -P -- "$_ir_eap_path" 2>/dev/null && pwd -P) || \
+            _ir_eap_resolved=$(CDPATH= cd -P "$_ir_eap_path" 2>/dev/null && pwd -P) || \
+            _ir_eap_resolved=''
         if [ -n "$_ir_eap_resolved" ]; then
             printf '%s\n' "$_ir_eap_resolved"
             return 0

@@ -1,7 +1,7 @@
 {
   "schema_id": "linux-ir-evidence",
   "schema_version": "15.3",
-  "release_id": "linux-ir-v0.1.3",
+  "release_id": "linux-ir-v0.1.4",
   "object_id_algorithms": {
     "collection_id": "collection-id-v1",
     "process_id": "boot-id+pid+start-ticks-v1",

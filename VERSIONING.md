@@ -2,13 +2,24 @@
 
 Current stable line:
 
+- product release ID: `linux-ir-v0.1.4`;
+- stability: `stable`;
+- evidence schema, collector API and analyzer API: `15.3`;
+- branch: `develop/0.1.4-k8s-evidence`;
+- trigger: a reproduced production incident gap where node-local container logs
+  existed but `container_baseline` reported success without acquiring them.
+- repository field artifact: `dist/collect_linux_ir_universal.sh`; the stable
+  release identity remains embedded for evidence/analyzer reproducibility.
+
+Previous stable line:
+
 - product release ID: `linux-ir-v0.1.3`;
 - stability: `stable`;
 - evidence schema, collector API and analyzer API: `15.3`;
 - branch/tag: `main` / `v0.1.3`.
 
-The next development changes must start from `main` and use a new development
-release ID rather than changing the bytes referred to by `v0.1.3`.
+The `v0.1.3` tag remains immutable; the `0.1.4` release uses a new release ID
+and does not change bytes referred to by earlier tags.
 
 Stable baseline:
 

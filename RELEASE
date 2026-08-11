@@ -1,6 +1,6 @@
-release_id=linux-ir-v0.1.3
-product_version=0.1.3
-artifact_name=collect_linux_ir_universal_0.1.3.sh
+release_id=linux-ir-v0.1.4
+product_version=0.1.4
+artifact_name=collect_linux_ir_universal.sh
 schema_version=15.3
 collector_api=15.3
 analyzer_api=15.3

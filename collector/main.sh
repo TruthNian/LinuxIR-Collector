@@ -232,6 +232,11 @@ ir_validate_args() {
     fi
     [ -d "$IR_OUTPUT_PARENT" ] || ir_die "输出父目录不存在: $IR_OUTPUT_PARENT"
     [ -w "$IR_OUTPUT_PARENT" ] || ir_die "输出父目录不可写: $IR_OUTPUT_PARENT"
+    _ir_output_parent_absolute=$(ir_existing_absolute_path "$IR_OUTPUT_PARENT" 2>/dev/null) || \
+        ir_die "无法解析输出父目录: $IR_OUTPUT_PARENT"
+    [ -d "$_ir_output_parent_absolute" ] || ir_die "解析后的输出父目录不存在: $_ir_output_parent_absolute"
+    [ -w "$_ir_output_parent_absolute" ] || ir_die "解析后的输出父目录不可写: $_ir_output_parent_absolute"
+    IR_OUTPUT_PARENT=$_ir_output_parent_absolute
     if [ -n "$IOC_FILE" ]; then
         [ -r "$IOC_FILE" ] || ir_die "IOC 文件不可读: $IOC_FILE"
         _ir_ioc_file_bytes=$(ir_file_bytes "$IOC_FILE")
@@ -254,8 +259,8 @@ ir_initialize_package() {
         _ir_stamp=$(date '+%Y%m%d_%H%M%S' 2>/dev/null || printf '%s' "$IR_GLOBAL_START_EPOCH")
     fi
     COLLECTION_ID="ir_linux_${ASSET_LABEL}_${_ir_stamp}"
-    IR_ROOT="$IR_OUTPUT_PARENT/$COLLECTION_ID"
-    IR_PROCESS_RAW_RECOVERY_ROOT="$IR_OUTPUT_PARENT/.linux-ir-recovery-$COLLECTION_ID"
+    IR_ROOT=$(ir_path_join "$IR_OUTPUT_PARENT" "$COLLECTION_ID")
+    IR_PROCESS_RAW_RECOVERY_ROOT=$(ir_path_join "$IR_OUTPUT_PARENT" ".linux-ir-recovery-$COLLECTION_ID")
     [ ! -e "$IR_ROOT" ] || ir_die "拒绝覆盖现有路径: $IR_ROOT"
     [ ! -e "$IR_PROCESS_RAW_RECOVERY_ROOT" ] || ir_die "拒绝覆盖现有回退路径: $IR_PROCESS_RAW_RECOVERY_ROOT"
     mkdir -p -- \

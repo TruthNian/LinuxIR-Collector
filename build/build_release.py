@@ -26,6 +26,7 @@ ORDER = [
     "collector/modules/logs.sh",
     "collector/modules/filesystem.sh",
     "collector/modules/file_preservation.sh",
+    "collector/modules/container_evidence.sh",
     "collector/modules/containers.sh",
     "collector/modules/finalize.sh",
     "collector/main.sh",

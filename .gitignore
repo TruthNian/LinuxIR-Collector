@@ -1,5 +1,6 @@
 # Generated collector artifacts
 /dist/*.sh
+!/dist/collect_linux_ir_universal.sh
 /dist/*.tar.gz
 /dist/*.zip
 /dist/*.sha256
@@ -13,6 +14,7 @@ __pycache__/
 .ruff_cache/
 
 # Local test output and evidence
+/lab/wsl-kind/.state/
 /tests/**/smoke_output*/
 /tests/**/release_acceptance*/
 /tests/**/deleted_exe_smoke*/
